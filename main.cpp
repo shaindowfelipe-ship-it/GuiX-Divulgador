@@ -1138,11 +1138,22 @@ static bool DownloadReleaseAsset(const std::string& url, const std::wstring& des
     HANDLE file = CreateFileW(destination.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, nullptr);
     if (file == INVALID_HANDLE_VALUE) { InternetCloseHandle(request); InternetCloseHandle(session); return false; }
     char buffer[16384]; DWORD got = 0, written = 0; bool ok = true;
-    while (InternetReadFile(request, buffer, sizeof(buffer), &got) && got) {
+    for (;;) {
+        if (!InternetReadFile(request, buffer, sizeof(buffer), &got)) { ok = false; break; }
+        if (!got) break;
         if (!WriteFile(file, buffer, got, &written, nullptr) || written != got) { ok = false; break; }
     }
     FlushFileBuffers(file); CloseHandle(file);
     InternetCloseHandle(request); InternetCloseHandle(session);
+    if (ok) {
+        WIN32_FILE_ATTRIBUTE_DATA info{};
+        HANDLE check = CreateFileW(destination.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        BYTE signature[2]{}; DWORD read = 0;
+        if (check == INVALID_HANDLE_VALUE || !GetFileAttributesExW(destination.c_str(), GetFileExInfoStandard, &info) ||
+            !ReadFile(check, signature, sizeof(signature), &read, nullptr) || read != 2 || signature[0] != 'M' || signature[1] != 'Z' ||
+            (((ULONGLONG)info.nFileSizeHigh << 32) | info.nFileSizeLow) < 100000ULL) ok = false;
+        if (check != INVALID_HANDLE_VALUE) CloseHandle(check);
+    }
     if (!ok) DeleteFileW(destination.c_str());
     return ok;
 }
