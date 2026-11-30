@@ -9,6 +9,7 @@
 #include <mutex>
 #include <cstdarg>
 #include <cstdlib>
+#include <cmath>
 #include <random>
 #include <string>
 #include <thread>
@@ -21,7 +22,7 @@
 #pragma comment(lib, "wininet.lib")
 #pragma comment(lib, "shell32.lib")
 
-static constexpr wchar_t GUIX_VERSION[] = L"1.0.0";
+static constexpr wchar_t GUIX_VERSION[] = L"1.0.1";
 static constexpr char GUIX_RELEASE_API[] = "https://api.github.com/repos/shaindowfelipe-ship-it/GuiX-Divulgador/releases/latest";
 
 enum { ID_INTERVAL, ID_BURST, ID_REST, ID_START, ID_STOP,
@@ -608,7 +609,7 @@ static void BuildUi() {
         0, x, 478, 510, 58, 0);
 
     g_buildPage = 0;
-    Mk(L"STATIC", L"V.1.14", SS_RIGHT, x + 420, 585, 110, 18, 0);
+    Mk(L"STATIC", L"V.1.15", SS_RIGHT, x + 420, 585, 110, 18, 0);
     ShowPage(0);
 }
 
@@ -729,42 +730,121 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             DeleteObject(pen);
             DeleteObject(panel);
 
-            HFONT font = CreateFontW(31, 0, 0, 0, FW_HEAVY, TRUE, FALSE, FALSE,
+            // Emblema GuiX animado: aro duplo, estrela central e pontos orbitais.
+            const int cx = 43, cy = 36;
+            HPEN ring = CreatePen(PS_SOLID, 2, RGB(221, 164, 55));
+            HPEN inner = CreatePen(PS_SOLID, 1, RGB(112, 78, 29));
+            HBRUSH emblemFill = CreateSolidBrush(RGB(39, 27, 12));
+            HGDIOBJ prevPen = SelectObject(dc, ring);
+            HGDIOBJ prevBrush = SelectObject(dc, emblemFill);
+            Ellipse(dc, cx - 23, cy - 23, cx + 23, cy + 23);
+            SelectObject(dc, inner);
+            SelectObject(dc, GetStockObject(NULL_BRUSH));
+            Ellipse(dc, cx - 18, cy - 18, cx + 18, cy + 18);
+            SelectObject(dc, prevBrush);
+            SelectObject(dc, prevPen);
+            DeleteObject(ring); DeleteObject(inner); DeleteObject(emblemFill);
+
+            POINT star[10]{};
+            for (int i = 0; i < 10; ++i) {
+                const double angle = -1.57079632679 + i * 3.14159265359 / 5.0;
+                const int radius = (i % 2 == 0) ? 13 : 6;
+                star[i].x = cx + (int)(std::cos(angle) * radius);
+                star[i].y = cy + (int)(std::sin(angle) * radius);
+            }
+            HPEN starPen = CreatePen(PS_SOLID, 1, RGB(255, 218, 133));
+            HBRUSH starBrush = CreateSolidBrush(RGB(218, 151, 35));
+            prevPen = SelectObject(dc, starPen);
+            prevBrush = SelectObject(dc, starBrush);
+            Polygon(dc, star, 10);
+            SelectObject(dc, prevPen); SelectObject(dc, prevBrush);
+            DeleteObject(starPen); DeleteObject(starBrush);
+
+            for (int i = 0; i < 4; ++i) {
+                const double a = (g_animPhase * 0.055) + i * 1.57079632679;
+                const int ox = cx + (int)(std::cos(a) * 25);
+                const int oy = cy + (int)(std::sin(a) * 25);
+                const int r = (i == 0) ? 3 : 2;
+                HBRUSH glow = CreateSolidBrush(i == 0 ? RGB(255, 231, 165) : RGB(190, 132, 38));
+                HGDIOBJ old = SelectObject(dc, glow);
+                Ellipse(dc, ox-r, oy-r, ox+r+1, oy+r+1);
+                SelectObject(dc, old); DeleteObject(glow);
+            }
+
+            HFONT font = CreateFontW(30, 0, 0, 0, FW_HEAVY, TRUE, FALSE, FALSE,
                 DEFAULT_CHARSET, OUT_OUTLINE_PRECIS, CLIP_DEFAULT_PRECIS,
                 CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Bahnschrift");
             HGDIOBJ oldFont = SelectObject(dc, font);
             SetBkMode(dc, TRANSPARENT);
             const wchar_t* brand = L"GuiX Divulgador";
-            int tx = 30;
+            int tx = 80;
             for (int i = 0; brand[i] != 0; ++i) {
                 wchar_t ch[2] = { brand[i], 0 };
                 SIZE cw{};
                 GetTextExtentPoint32W(dc, ch, 1, &cw);
-                int wave = (i - (g_animPhase / 2)) % 15;
-                if (wave < 0) wave += 15;
-                COLORREF c = (wave < 3) ? RGB(255, 245, 190) :
-                             (wave < 7) ? RGB(255, 202, 75) : RGB(218, 151, 35);
-                SetTextColor(dc, RGB(82, 48, 8));
+                int wave = (i - (g_animPhase / 2)) % 18;
+                if (wave < 0) wave += 18;
+                COLORREF c = (wave < 3) ? RGB(255, 248, 214) :
+                             (wave < 8) ? RGB(255, 211, 111) : RGB(210, 151, 53);
+                SetTextColor(dc, RGB(66, 39, 10));
                 TextOutW(dc, tx - 2, 20, ch, 1);
                 SetTextColor(dc, c);
-                TextOutW(dc, tx, 19, ch, 1);
+                TextOutW(dc, tx, 18, ch, 1);
                 tx += cw.cx;
             }
             SelectObject(dc, oldFont);
             DeleteObject(font);
 
-            // Neve dourada/branca muito discreta no fundo, sem cobrir os controles.
-            for (int i = 0; i < 34; ++i) {
-                int sx = 18 + ((i * 83 + 29) % (rc.right - 36));
-                int sy = 112 + ((i * 47 + g_animPhase * (1 + (i % 2))) % (rc.bottom - 130));
-                int radius = (i % 5 == 0) ? 2 : 1;
-                COLORREF snow = (i % 4 == 0) ? RGB(180, 133, 48) : RGB(105, 94, 72);
-                HBRUSH sb = CreateSolidBrush(snow);
-                HGDIOBJ prev = SelectObject(dc, sb);
-                Ellipse(dc, sx, sy, sx + radius * 2, sy + radius * 2);
-                SelectObject(dc, prev);
-                DeleteObject(sb);
+            HFONT subFont = CreateFontW(10, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+                DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Bahnschrift");
+            oldFont = SelectObject(dc, subFont);
+            SetTextColor(dc, RGB(165, 135, 83));
+            TextOutW(dc, 82, 43, L"PREMIUM AUTOMATION", 18);
+            SelectObject(dc, oldFont); DeleteObject(subFont);
+
+            // Indicador de atividade discreto no canto superior direito.
+            HBRUSH led = CreateSolidBrush((g_animPhase % 12 < 6) ? RGB(93, 214, 151) : RGB(49, 125, 87));
+            HGDIOBJ oldLed = SelectObject(dc, led);
+            Ellipse(dc, rc.right - 126, 29, rc.right - 116, 39);
+            SelectObject(dc, oldLed); DeleteObject(led);
+            HFONT stateFont = CreateFontW(10, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+                DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Bahnschrift");
+            oldFont = SelectObject(dc, stateFont);
+            SetTextColor(dc, RGB(180, 190, 164));
+            TextOutW(dc, rc.right - 110, 29, L"SYSTEM READY", 12);
+            SelectObject(dc, oldFont); DeleteObject(stateFont);
+
+            // Neve premium em camadas: flocos pequenos ao fundo e cristais maiores em primeiro plano.
+            const int snowWidth = (std::max)(1, (int)rc.right - 36);
+            const int snowHeight = (std::max)(1, (int)rc.bottom - 92);
+            HPEN snowPens[3] = {
+                CreatePen(PS_SOLID, 1, RGB(88, 82, 70)),
+                CreatePen(PS_SOLID, 1, RGB(151, 132, 96)),
+                CreatePen(PS_SOLID, 1, RGB(224, 211, 181))
+            };
+            HGDIOBJ oldSnowPen = SelectObject(dc, snowPens[0]);
+            for (int i = 0; i < 58; ++i) {
+                const int speed = 1 + (i % 4);
+                const int drift = (int)(std::sin((g_animPhase + i * 17) * 0.035) * (3 + i % 5));
+                int sx = 18 + (i * 97 + g_animPhase * speed / 3 + drift + snowWidth * 4) % snowWidth;
+                int sy = 72 + (i * 61 + g_animPhase * speed) % snowHeight;
+                const int size = (i % 13 == 0) ? 4 : ((i % 4 == 0) ? 3 : 1);
+                SelectObject(dc, snowPens[i % 3]);
+                if (size <= 1) {
+                    MoveToEx(dc, sx, sy, nullptr); LineTo(dc, sx + 1, sy + 1);
+                } else {
+                    MoveToEx(dc, sx - size, sy, nullptr); LineTo(dc, sx + size + 1, sy);
+                    MoveToEx(dc, sx, sy - size, nullptr); LineTo(dc, sx, sy + size + 1);
+                    if (size == 4) {
+                        MoveToEx(dc, sx - 2, sy - 2, nullptr); LineTo(dc, sx + 3, sy + 3);
+                        MoveToEx(dc, sx + 2, sy - 2, nullptr); LineTo(dc, sx - 3, sy + 3);
+                    }
+                }
             }
+            SelectObject(dc, oldSnowPen);
+            for (HPEN p : snowPens) DeleteObject(p);
             EndPaint(h, &ps);
             return 0;
         }
