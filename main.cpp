@@ -27,7 +27,7 @@
 #pragma comment(lib, "wininet.lib")
 #pragma comment(lib, "shell32.lib")
 
-static constexpr wchar_t GUIX_VERSION[] = L"1.0.3";
+static constexpr wchar_t GUIX_VERSION[] = L"1.0.4";
 static constexpr char GUIX_RELEASE_API[] = "https://api.github.com/repos/shaindowfelipe-ship-it/GuiX-Divulgador/releases/latest";
 
 enum { ID_INTERVAL, ID_BURST, ID_REST, ID_START, ID_STOP,
@@ -1268,15 +1268,51 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return DefWindowProcW(h, m, w, l);
 }
 
+static void UpdaterLog(const std::wstring& message) {
+    wchar_t local[MAX_PATH]{};
+    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
+    if (!n || n >= MAX_PATH) return;
+    std::wstring dir = local; dir += L"\\GuiX Divulgador";
+    CreateDirectoryW(dir.c_str(), nullptr);
+    std::wstring path = dir + L"\\updater.log";
+    HANDLE file = CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return;
+    SYSTEMTIME now{}; GetLocalTime(&now);
+    wchar_t line[2048]{};
+    swprintf_s(line, L"[%04u-%02u-%02u %02u:%02u:%02u] %s\r\n", now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond, message.c_str());
+    char utf8[4096]{};
+    int bytes = WideCharToMultiByte(CP_UTF8, 0, line, -1, utf8, (int)sizeof(utf8), nullptr, nullptr);
+    if (bytes > 1) { DWORD written = 0; WriteFile(file, utf8, bytes - 1, &written, nullptr); }
+    CloseHandle(file);
+}
+
 static std::string HttpGetText(const char* url) {
     HINTERNET session = InternetOpenW(L"GuiX-Divulgador/1.0", INTERNET_OPEN_TYPE_PRECONFIG, nullptr, nullptr, 0);
-    if (!session) return {};
-    HINTERNET request = InternetOpenUrlA(session, url, "User-Agent: GuiX-Divulgador\r\nAccept: application/vnd.github+json\r\n",
+    if (!session) { UpdaterLog(L"Falha ao iniciar WinINet (InternetOpen). "); return {}; }
+    DWORD timeout = 15000;
+    InternetSetOptionW(session, INTERNET_OPTION_CONNECT_TIMEOUT, &timeout, sizeof(timeout));
+    InternetSetOptionW(session, INTERNET_OPTION_RECEIVE_TIMEOUT, &timeout, sizeof(timeout));
+    HINTERNET request = InternetOpenUrlA(session, url, "User-Agent: GuiX-Divulgador/1.0\r\nAccept: application/vnd.github+json\r\n",
         0, INTERNET_FLAG_SECURE | INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE, 0);
-    if (!request) { InternetCloseHandle(session); return {}; }
+    if (!request) {
+        DWORD error = GetLastError();
+        UpdaterLog(L"Falha ao consultar GitHub (InternetOpenUrl). Codigo WinINet: " + std::to_wstring(error));
+        InternetCloseHandle(session); return {};
+    }
+    DWORD status = 0, statusSize = sizeof(status);
+    if (HttpQueryInfoW(request, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER, &status, &statusSize, nullptr)) {
+        if (status != 200) UpdaterLog(L"GitHub respondeu HTTP " + std::to_wstring(status) + L" na consulta de versao.");
+    }
     std::string data;
     char buffer[8192]; DWORD got = 0;
-    while (InternetReadFile(request, buffer, sizeof(buffer), &got) && got) data.append(buffer, got);
+    for (;;) {
+        if (!InternetReadFile(request, buffer, sizeof(buffer), &got)) {
+            UpdaterLog(L"Falha durante a leitura da resposta do GitHub. Codigo WinINet: " + std::to_wstring(GetLastError()));
+            data.clear(); break;
+        }
+        if (!got) break;
+        data.append(buffer, got);
+    }
     InternetCloseHandle(request); InternetCloseHandle(session);
     return data;
 }
@@ -1360,14 +1396,24 @@ static bool StartUpdateApply(const std::wstring& downloadedExe) {
     GetModuleFileNameW(nullptr, current, MAX_PATH);
     if (!GetTempPathW(MAX_PATH, tempDir)) return false;
     if (!GetTempFileNameW(tempDir, L"gxu", 0, scriptPath)) return false;
+    wchar_t localAppData[MAX_PATH]{};
+    GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH);
+    const std::wstring updaterLog = std::wstring(localAppData) + L"\\GuiX Divulgador\\updater.log";
     std::wstring script =
         L"$target=" + PsQuote(current) + L"; $download=" + PsQuote(downloadedExe) +
-        L"; $owner=" + std::to_wstring(GetCurrentProcessId()) + L"; "
-        L"while(Get-Process -Id $owner -ErrorAction SilentlyContinue){Start-Sleep -Milliseconds 400}; "
+        L"; $log=" + PsQuote(updaterLog) + L"; $owner=" + std::to_wstring(GetCurrentProcessId()) + L"; "
+        L"function Log($m){try{Add-Content -LiteralPath $log -Value ('['+(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')+'] UPDATER: '+$m) -Encoding UTF8}catch{}}; "
+        L"Log('Helper iniciado'); "
+        L"while(Get-Process -Id $owner -ErrorAction SilentlyContinue){Start-Sleep -Milliseconds 300}; "
+        L"Log('Processo anterior encerrado'); "
         L"try { Copy-Item -LiteralPath $download -Destination $target -Force -ErrorAction Stop; "
-        L"Start-Process -FilePath $target; Remove-Item -LiteralPath $download -Force -ErrorAction SilentlyContinue; } "
-        L"catch { Add-Type -AssemblyName PresentationFramework; [System.Windows.MessageBox]::Show('Falha ao instalar a atualização. Execute o GuiX novamente.','GuiX Divulgador') } "
-        L"finally { Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue }";
+        L"if(-not(Test-Path -LiteralPath $target)){throw 'Executavel de destino nao encontrado apos copia'}; "
+        L"Log('Executavel substituido com sucesso'); "
+        L"Start-Process -FilePath $target -ErrorAction Stop; Log('Nova versao iniciada'); "
+        L"Remove-Item -LiteralPath $download -Force -ErrorAction SilentlyContinue; } "
+        L"catch { Log('ERRO: '+$_.Exception.Message); Add-Type -AssemblyName System.Windows.Forms; "
+        L"[System.Windows.Forms.MessageBox]::Show(('Falha ao instalar a atualizacao: '+$_.Exception.Message),'GuiX Divulgador') } "
+        L"finally { Log('Helper finalizado'); Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue }";
     HANDLE f = CreateFileW(scriptPath, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (f == INVALID_HANDLE_VALUE) return false;
     const WORD bom = 0xFEFF;
@@ -1375,62 +1421,108 @@ static bool StartUpdateApply(const std::wstring& downloadedExe) {
     WriteFile(f, &bom, sizeof(bom), &written, nullptr);
     WriteFile(f, script.data(), (DWORD)(script.size() * sizeof(wchar_t)), &written, nullptr);
     CloseHandle(f);
-    std::wstring args = L"-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + std::wstring(scriptPath) + L"\"";
+    // PowerShell -File exige extensao .ps1. GetTempFileNameW cria .tmp,
+    // entao renomeamos o script antes de executa-lo.
+    std::wstring ps1Path = std::wstring(scriptPath) + L".ps1";
+    if (!MoveFileExW(scriptPath, ps1Path.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        UpdaterLog(L"Falha ao renomear o script temporario para .ps1. Codigo: " + std::to_wstring(GetLastError()));
+        DeleteFileW(scriptPath);
+        return false;
+    }
+    std::wstring args = L"-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + ps1Path + L"\"";
     HINSTANCE launched = ShellExecuteW(nullptr, L"open", L"powershell.exe", args.c_str(), nullptr, SW_HIDE);
-    if ((INT_PTR)launched <= 32) { DeleteFileW(scriptPath); return false; }
+    if ((INT_PTR)launched <= 32) { UpdaterLog(L"Falha ao iniciar PowerShell. Codigo ShellExecute: " + std::to_wstring((INT_PTR)launched)); DeleteFileW(ps1Path.c_str()); return false; }
     return true;
 }
 
 static void CheckForUpdates() {
+    UpdaterLog(L"Iniciando verificacao. Versao instalada: " + std::wstring(GUIX_VERSION));
     const std::string json = HttpGetText(GUIX_RELEASE_API);
-    if (json.empty()) return; // Sem internet ou ainda sem Release: abre normalmente.
-    const std::string latest = JsonStringValue(json, "tag_name");
-    if (latest.empty() || VersionNumber(latest) <= VersionNumber(NarrowVersion())) return;
+    if (json.empty()) {
+        UpdaterLog(L"Nao foi possivel obter os dados da ultima Release. O aplicativo sera aberto normalmente.");
+        return;
+    }
 
-    const std::string assetsToken = "\"assets\"";
-    size_t assets = json.find(assetsToken);
-    if (assets == std::string::npos) return;
-    size_t namePos = json.find("\"name\"", assets);
+    const std::string latest = JsonStringValue(json, "tag_name");
+    if (latest.empty()) {
+        UpdaterLog(L"Resposta do GitHub recebida, mas tag_name nao foi encontrada.");
+        return;
+    }
+    UpdaterLog(L"Ultima versao publicada no GitHub: " + std::wstring(latest.begin(), latest.end()));
+    if (VersionNumber(latest) <= VersionNumber(NarrowVersion())) {
+        UpdaterLog(L"O aplicativo ja esta atualizado.");
+        return;
+    }
+
+    const size_t assets = json.find("\"assets\"");
+    if (assets == std::string::npos) {
+        UpdaterLog(L"A Release mais recente nao contem a lista de assets.");
+        MessageBoxW(nullptr, L"Uma nova versão foi encontrada, mas o arquivo de atualização ainda não está disponível. Tente novamente mais tarde.",
+            L"GuiX Divulgador", MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND);
+        return;
+    }
+
+    const std::string nameToken = "\"name\"";
+    size_t namePos = json.find(nameToken, assets);
     std::string downloadUrl;
     while (namePos != std::string::npos) {
-        const size_t nextName = json.find("\"name\"", namePos + 6);
-        const size_t objectEnd = json.find('}', namePos);
-        if (objectEnd == std::string::npos) break;
-        const std::string assetObject = json.substr(namePos, objectEnd - namePos + 1);
-        if (JsonStringValue(assetObject, "name") == "gtaspam.exe") {
-            downloadUrl = JsonStringValue(assetObject, "browser_download_url");
+        const size_t nextName = json.find(nameToken, namePos + nameToken.size());
+        const std::string assetName = JsonStringValue(json, "name", namePos);
+        if (assetName == "gtaspam.exe") {
+            // O objeto do asset possui um objeto uploader aninhado. Nao procure o primeiro
+            // '}' para delimita-lo: browser_download_url vem depois desse objeto interno.
+            const size_t urlPos = json.find("\"browser_download_url\"", namePos);
+            if (urlPos != std::string::npos && (nextName == std::string::npos || urlPos < nextName))
+                downloadUrl = JsonStringValue(json, "browser_download_url", namePos);
             break;
         }
         namePos = nextName;
     }
-    if (downloadUrl.empty()) return;
 
+    if (downloadUrl.empty()) {
+        UpdaterLog(L"A versao nova existe, mas o asset gtaspam.exe nao foi localizado na resposta. Verifique a Release.");
+        MessageBoxW(nullptr, L"Uma nova versão foi encontrada, mas o arquivo GTASPAM.EXE não foi localizado na publicação. Avise o administrador.",
+            L"GuiX Divulgador", MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND);
+        return;
+    }
+
+    UpdaterLog(L"Arquivo de atualizacao localizado. Exibindo confirmacao ao usuario.");
     const int choice = MessageBoxW(nullptr,
-        (L"Uma nova versão do GuiX Divulgador (" + std::wstring(latest.begin(), latest.end()) +
+        (L"Uma nova versao do GuiX Divulgador (" + std::wstring(latest.begin(), latest.end()) +
          L") está disponível.\n\nVersão instalada: " + GUIX_VERSION +
          L"\n\nDeseja baixar e instalar agora? Suas mensagens e configurações serão preservadas.").c_str(),
-        L"Atualização disponível - GuiX Divulgador", MB_ICONINFORMATION | MB_YESNO | MB_DEFBUTTON1);
-    if (choice != IDYES) return;
+        L"Atualização disponível - GuiX Divulgador",
+        MB_ICONINFORMATION | MB_YESNO | MB_DEFBUTTON1 | MB_TOPMOST | MB_SETFOREGROUND);
+    if (choice != IDYES) {
+        UpdaterLog(L"Usuario escolheu atualizar depois.");
+        return;
+    }
 
     wchar_t tempDir[MAX_PATH]{}, tempExe[MAX_PATH]{};
     if (!GetTempPathW(MAX_PATH, tempDir) || !GetTempFileNameW(tempDir, L"gxu", 0, tempExe)) {
-        MessageBoxW(nullptr, L"Não foi possível preparar o download.", L"GuiX Divulgador", MB_ICONERROR);
+        UpdaterLog(L"Falha ao preparar arquivo temporario para download.");
+        MessageBoxW(nullptr, L"Não foi possível preparar o download.", L"GuiX Divulgador", MB_ICONERROR | MB_TOPMOST);
         return;
     }
     DeleteFileW(tempExe);
     std::wstring downloadPath = tempExe;
     downloadPath += L".exe";
+    UpdaterLog(L"Iniciando download do executavel de atualizacao.");
     if (!DownloadReleaseAsset(downloadUrl, downloadPath)) {
+        UpdaterLog(L"Download falhou ou o arquivo baixado nao passou na validacao MZ/tamanho.");
         MessageBoxW(nullptr, L"Não foi possível baixar a atualização. Verifique sua conexão e tente novamente.",
-            L"GuiX Divulgador", MB_ICONERROR);
+            L"GuiX Divulgador", MB_ICONERROR | MB_TOPMOST);
         return;
     }
+    UpdaterLog(L"Download concluido e executavel validado.");
     if (!StartUpdateApply(downloadPath)) {
+        UpdaterLog(L"Falha ao iniciar o processo que substitui o executavel.");
         DeleteFileW(downloadPath.c_str());
         MessageBoxW(nullptr, L"Não foi possível iniciar o instalador da atualização.",
-            L"GuiX Divulgador", MB_ICONERROR);
+            L"GuiX Divulgador", MB_ICONERROR | MB_TOPMOST);
         return;
     }
+    UpdaterLog(L"Instalador iniciado. Encerrando versao atual para permitir a substituicao.");
     ExitProcess(0);
 }
 
