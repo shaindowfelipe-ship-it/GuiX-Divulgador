@@ -1,0 +1,4 @@
+#include "resource.h"
+IDR_LOGO_GOLD PNG "logo_dourado_render.png"
+IDR_LOGO_PURPLE PNG "logo_roxo_render.png"
+IDI_GUIX_APP ICON "GuiX.ico"

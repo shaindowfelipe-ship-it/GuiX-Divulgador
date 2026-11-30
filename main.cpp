@@ -9,7 +9,6 @@
 #include <mutex>
 #include <cstdarg>
 #include <cstdlib>
-#include <cmath>
 #include <random>
 #include <string>
 #include <thread>
@@ -17,19 +16,24 @@
 #include <wininet.h>
 #include <shellapi.h>
 #include <sstream>
+#include <gdiplus.h>
+#include <objidl.h>
+#include <cstring>
+#include "resource.h"
+
+#pragma comment(lib, "gdiplus.lib")
 
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "wininet.lib")
 #pragma comment(lib, "shell32.lib")
 
-static constexpr wchar_t GUIX_VERSION[] = L"1.0.2";
+static constexpr wchar_t GUIX_VERSION[] = L"1.0.3";
 static constexpr char GUIX_RELEASE_API[] = "https://api.github.com/repos/shaindowfelipe-ship-it/GuiX-Divulgador/releases/latest";
 
 enum { ID_INTERVAL, ID_BURST, ID_REST, ID_START, ID_STOP,
        ID_LOG, ID_STATUS, ID_CLEAR, ID_TAB, ID_MSG_EDIT, ID_MSG_COUNT,
        ID_MSG_SAVE, ID_MSG1, ID_MSG2, ID_MSG3, ID_MSG4, ID_MSG5, ID_MSG6, ID_MSG7, ID_MSG8, ID_MSG9, ID_MSG10, ID_TAB_CUSTOM, ID_COUNTDOWN,
-       ID_TAB_SESSION, ID_SESSION_START, ID_SESSION_PAUSE, ID_SESSION_RESET, ID_SESSION_STATUS, ID_SESSION_MINUTES, ID_SESSION_NOW,
-       ID_HINT_MAIN = 5001, ID_HINT_CUSTOM = 5002, ID_HINT_SESSION = 5003, ID_HINT_ALT = 5004 };
+       ID_TAB_SESSION, ID_SESSION_START, ID_SESSION_PAUSE, ID_SESSION_RESET, ID_SESSION_STATUS, ID_SESSION_MINUTES, ID_SESSION_NOW, ID_TAB_CONFIG, ID_THEME_GOLD, ID_THEME_PURPLE };
 
 static constexpr UINT WM_APP_LOG = WM_APP + 1;
 static constexpr UINT WM_APP_STATUS = WM_APP + 2;
@@ -41,7 +45,7 @@ static constexpr UINT WM_APP_STOP_BOT = WM_APP + 7;
 
 static HWND g_log, g_status, g_interval, g_burst, g_rest, g_main, g_game;
 static HWND g_tab, g_messageEdit, g_messageCount, g_countdown, g_sessionStatus, g_sessionMinutes;
-static std::vector<HWND> g_panelControls, g_customControls, g_sessionControls;
+static std::vector<HWND> g_panelControls, g_customControls, g_sessionControls, g_configControls;
 static int g_buildPage = 0;
 static int g_selectedMessage = 0;
 static std::mutex g_messageMutex;
@@ -59,8 +63,54 @@ static std::atomic<bool> g_sessionTransition{false};
 static std::atomic<bool> g_messageInProgress{false};
 static HBRUSH g_darkBrush = nullptr;
 static HBRUSH g_editBrush = nullptr;
-static HFONT g_uiFont = nullptr;
 static HICON g_appIcon = nullptr;
+static HICON g_appIconBig = nullptr;
+static HICON g_appIconSmall = nullptr;
+static int g_visualTheme = 0;
+static ULONG_PTR g_gdiplusToken = 0;
+static Gdiplus::Image* g_logoImage = nullptr;
+static IStream* g_logoStream = nullptr;
+
+struct ThemePalette { COLORREF bg, surface, raised, input, text, muted, accent, accentBright, accentSoft, border; };
+static ThemePalette Theme() {
+    if (g_visualTheme == 1) return { RGB(7,5,13), RGB(16,10,27), RGB(27,16,43), RGB(13,9,22), RGB(244,237,255), RGB(173,151,198), RGB(177,75,255), RGB(225,173,255), RGB(58,24,83), RGB(91,47,125) };
+    return { RGB(9,8,5), RGB(22,18,10), RGB(35,27,13), RGB(16,13,8), RGB(250,244,229), RGB(190,174,143), RGB(224,166,43), RGB(255,220,133), RGB(74,51,14), RGB(116,84,27) };
+}
+static void ApplyThemeBrushes() {
+    const auto t = Theme();
+    if (g_darkBrush) DeleteObject(g_darkBrush);
+    if (g_editBrush) DeleteObject(g_editBrush);
+    g_darkBrush = CreateSolidBrush(t.bg);
+    g_editBrush = CreateSolidBrush(t.input);
+}
+static void LoadThemeLogo() {
+    if (g_logoImage) { delete g_logoImage; g_logoImage = nullptr; }
+    if (g_logoStream) { g_logoStream->Release(); g_logoStream = nullptr; }
+    if (!g_gdiplusToken) return;
+    const WORD resourceId = (g_visualTheme == 1 ? IDR_LOGO_PURPLE : IDR_LOGO_GOLD);
+    HRSRC resource = FindResourceW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(resourceId), L"PNG");
+    if (!resource) return;
+    HGLOBAL loaded = LoadResource(GetModuleHandleW(nullptr), resource);
+    const DWORD size = SizeofResource(GetModuleHandleW(nullptr), resource);
+    const void* bytes = loaded ? LockResource(loaded) : nullptr;
+    if (!bytes || !size) return;
+    HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, size);
+    if (!memory) return;
+    void* destination = GlobalLock(memory);
+    if (!destination) { GlobalFree(memory); return; }
+    std::memcpy(destination, bytes, size);
+    GlobalUnlock(memory);
+    IStream* stream = nullptr;
+    if (FAILED(CreateStreamOnHGlobal(memory, TRUE, &stream))) { GlobalFree(memory); return; }
+    Gdiplus::Image* image = Gdiplus::Image::FromStream(stream, FALSE);
+    if (image && image->GetLastStatus() == Gdiplus::Ok) {
+        g_logoStream = stream;
+        g_logoImage = image;
+    } else {
+        if (image) delete image;
+        stream->Release();
+    }
+}
 static int g_animPhase = 0;
 static int g_activePage = 0;
 static HHOOK g_keyboardHook = nullptr;
@@ -155,16 +205,12 @@ static HWND Mk(const wchar_t* cls, const wchar_t* txt, DWORD style,
     HWND control = CreateWindowExW(ex, cls, txt, WS_CHILD | WS_VISIBLE | style,
                            x, y, w, h, g_main, (HMENU)(INT_PTR)id, nullptr, nullptr);
     if (control) {
-        if (g_uiFont) SendMessageW(control, WM_SETFONT, (WPARAM)g_uiFont, TRUE);
         if (g_buildPage == 0) g_panelControls.push_back(control);
         else if (g_buildPage == 1) g_customControls.push_back(control);
-        else g_sessionControls.push_back(control);
+        else if (g_buildPage == 2) g_sessionControls.push_back(control);
+        else g_configControls.push_back(control);
     }
     return control;
-}
-
-static HWND MkHint(const wchar_t* text, int x, int y, int w, int h, int id) {
-    return Mk(L"STATIC", text, SS_OWNERDRAW, x, y, w, h, id);
 }
 
 static HWND FindGame() {
@@ -371,6 +417,7 @@ static void ShowPage(int page) {
     for (HWND h : g_panelControls) ShowWindow(h, page == 0 ? SW_SHOW : SW_HIDE);
     for (HWND h : g_customControls) ShowWindow(h, page == 1 ? SW_SHOW : SW_HIDE);
     for (HWND h : g_sessionControls) ShowWindow(h, page == 2 ? SW_SHOW : SW_HIDE);
+    for (HWND h : g_configControls) ShowWindow(h, page == 3 ? SW_SHOW : SW_HIDE);
     if (page == 1) LoadEditorMessage(g_selectedMessage);
 }
 
@@ -535,14 +582,24 @@ static void Stop() {
     Log(L"Parado.");
 }
 
+static void ApplyLogTheme() {
+    if (!g_log) return;
+    const auto theme = Theme();
+    SendMessageW(g_log, EM_SETBKGNDCOLOR, 0, theme.input);
+    CHARFORMAT2W cf{}; cf.cbSize = sizeof(cf); cf.dwMask = CFM_COLOR | CFM_BACKCOLOR;
+    cf.crTextColor = theme.text; cf.crBackColor = theme.input;
+    SendMessageW(g_log, EM_SETCHARFORMAT, SCF_ALL, (LPARAM)&cf);
+}
+
 static void BuildUi() {
     // Abas próprias: elimina completamente o fundo branco do TabControl do Windows.
     g_buildPage = 0;
-    Mk(L"BUTTON", L"PAINEL", BS_OWNERDRAW, 20, 70, 180, 38, ID_TAB);
-    Mk(L"BUTTON", L"PERSONALIZAÇÃO", BS_OWNERDRAW, 204, 70, 180, 38, ID_TAB_CUSTOM);
-    Mk(L"BUTTON", L"NOVA SESSÃO", BS_OWNERDRAW, 388, 70, 192, 38, ID_TAB_SESSION);
+    Mk(L"BUTTON", L"PAINEL", BS_OWNERDRAW, 20, 70, 140, 38, ID_TAB);
+    Mk(L"BUTTON", L"PERSONALIZAÇÃO", BS_OWNERDRAW, 164, 70, 146, 38, ID_TAB_CUSTOM);
+    Mk(L"BUTTON", L"NOVA SESSÃO", BS_OWNERDRAW, 314, 70, 132, 38, ID_TAB_SESSION);
+    Mk(L"BUTTON", L"CONFIGURAÇÃO", BS_OWNERDRAW, 450, 70, 130, 38, ID_TAB_CONFIG);
     // As abas ficam visíveis nas três páginas; não pertencem a nenhum painel.
-    g_panelControls.resize(g_panelControls.size() - 3);
+    g_panelControls.resize(g_panelControls.size() - 4);
 
     const int x = 28;
     g_buildPage = 0;
@@ -559,25 +616,21 @@ static void BuildUi() {
 
     Mk(L"STATIC", L"Descanso após todas as mensagens (minutos)", 0, x + 220, 152, 250, 18, 0);
     g_rest = Mk(L"EDIT", L"1", ES_NUMBER | ES_CENTER, x + 220, 174, 190, 32, ID_REST, WS_EX_CLIENTEDGE);
-    MkHint(L"DICA  |  Após a última mensagem preenchida, um novo ciclo começa automaticamente.",
-       x, 218, 502, 34, ID_HINT_MAIN);
-    Mk(L"BUTTON", L"INICIAR BOT", BS_OWNERDRAW | BS_DEFPUSHBUTTON, x, 262, 150, 44, ID_START);
-    Mk(L"BUTTON", L"PARAR", BS_OWNERDRAW, x + 166, 262, 150, 44, ID_STOP);
-    Mk(L"BUTTON", L"LIMPAR LOG", BS_OWNERDRAW, x + 332, 262, 150, 44, ID_CLEAR);
+    Mk(L"STATIC", L"DICA: o intervalo de 1 a 10 minutos controla o tempo entre cada mensagem.", SS_OWNERDRAW,
+       x, 216, 510, 22, 0);
+    Mk(L"STATIC", L"F8 inicia a divulgação | F9 para | ALT solicita a troca de sessão. O tempo por sessão é configurado na aba Nova Sessão.", 0,
+       x, 238, 510, 30, 0);
+    Mk(L"BUTTON", L"INICIAR BOT", BS_OWNERDRAW | BS_DEFPUSHBUTTON, x, 278, 150, 44, ID_START);
+    Mk(L"BUTTON", L"PARAR", BS_OWNERDRAW, x + 166, 278, 150, 44, ID_STOP);
+    Mk(L"BUTTON", L"LIMPAR LOG", BS_OWNERDRAW, x + 332, 278, 150, 44, ID_CLEAR);
     g_status = Mk(L"STATIC", L"●  PARADO  |  F8 para iniciar", 0, x, 328, 400, 22, ID_STATUS);
-    g_countdown = Mk(L"STATIC", L"", SS_CENTER | SS_CENTERIMAGE, x + 425, 318, 65, 38, ID_COUNTDOWN);
+    g_countdown = Mk(L"STATIC", L"", SS_CENTER | SS_CENTERIMAGE, x + 425, 326, 65, 38, ID_COUNTDOWN);
     Mk(L"STATIC", L"ATIVIDADE DO BOT", 0, x, 360, 250, 18, 0);
     g_log = Mk(L"RICHEDIT50W", L"", WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY,
                x, 384, 502, 142, ID_LOG, WS_EX_CLIENTEDGE);
     if (g_log) {
         // RichEdit não respeita WM_CTLCOLOREDIT como um EDIT comum.
-        SendMessageW(g_log, EM_SETBKGNDCOLOR, 0, RGB(12, 10, 8));
-        CHARFORMAT2W logFormat{};
-        logFormat.cbSize = sizeof(logFormat);
-        logFormat.dwMask = CFM_COLOR | CFM_BACKCOLOR;
-        logFormat.crTextColor = RGB(238, 214, 164);
-        logFormat.crBackColor = RGB(12, 10, 8);
-        SendMessageW(g_log, EM_SETCHARFORMAT, SCF_ALL, (LPARAM)&logFormat);
+        ApplyLogTheme();
     }
 
     g_buildPage = 1;
@@ -597,8 +650,7 @@ static void BuildUi() {
     g_messageCount = Mk(L"STATIC", L"0 / 140 caracteres",
                         0, x, 448, 510, 22, ID_MSG_COUNT);
     Mk(L"BUTTON", L"SALVAR ALTERAÇÕES", BS_OWNERDRAW, x, 482, 210, 42, ID_MSG_SAVE);
-    MkHint(L"DICA  |  Slots vazios são ignorados. Só as mensagens preenchidas são enviadas, em sequência.",
-        x, 536, 502, 38, ID_HINT_CUSTOM);
+    Mk(L"STATIC", L"DICA: slots vazios são ignorados; somente mensagens preenchidas são enviadas, em sequência.", SS_OWNERDRAW, x, 536, 510, 32, 0);
 
     g_buildPage = 2;
     Mk(L"STATIC", L"TROCA AUTOMÁTICA DE SESSÃO", 0, x, 126, 480, 24, 0);
@@ -610,13 +662,23 @@ static void BuildUi() {
     Mk(L"BUTTON", L"PAUSAR", BS_OWNERDRAW, x + 170, 294, 145, 46, ID_SESSION_PAUSE);
     Mk(L"BUTTON", L"REINICIAR", BS_OWNERDRAW, x + 330, 294, 155, 46, ID_SESSION_RESET);
     Mk(L"BUTTON", L"TROCAR AGORA", BS_OWNERDRAW, x, 354, 485, 44, ID_SESSION_NOW);
-    MkHint(L"AVISO  |  Ao trocar, o divulgador conclui a mensagem atual, pausa os envios e continua pela próxima após a tentativa de troca.",
-        x, 412, 502, 48, ID_HINT_SESSION);
-    MkHint(L"ATALHO  |  ALT solicita a troca para uma nova Sessão Pública. A confirmação continua sendo feita pelo próprio GTA.",
-        x, 470, 502, 48, ID_HINT_ALT);
+    Mk(L"STATIC", L"Ao trocar, o divulgador termina a mensagem atual, pausa os envios e retoma da próxima mensagem após a tentativa de troca.",
+        0, x, 416, 510, 48, 0);
+    Mk(L"STATIC", L"ALT solicita imediatamente a troca para uma nova Sessão Pública. O GTA ainda precisa do fluxo de troca do próprio jogo.",
+        0, x, 478, 510, 58, 0);
+    Mk(L"STATIC", L"DICA: configure acima quantos minutos ficará em cada sessão; esse cronômetro é independente do intervalo entre mensagens.", SS_OWNERDRAW, x, 548, 510, 34, 0);
+
+    g_buildPage = 3;
+    Mk(L"STATIC", L"PERSONALIZE A APARÊNCIA DO GUIX", 0, x, 128, 500, 24, 0);
+    Mk(L"STATIC", L"Escolha um tema visual. Isso altera apenas a aparência do painel.", 0, x, 162, 510, 30, 0);
+    Mk(L"BUTTON", L"TEMA DOURADO / PRETO", BS_OWNERDRAW, x, 220, 230, 54, ID_THEME_GOLD);
+    Mk(L"BUTTON", L"TEMA ROXO / PRETO", BS_OWNERDRAW, x + 245, 220, 230, 54, ID_THEME_PURPLE);
+    Mk(L"STATIC", L"A escolha será salva automaticamente para a próxima abertura.", 0, x, 294, 500, 24, 0);
+    Mk(L"STATIC", L"DICA: os avisos importantes são identificados pelo triângulo de alerta premium.", SS_OWNERDRAW, x, 340, 510, 34, 0);
 
     g_buildPage = 0;
-    Mk(L"STATIC", L"V.1.16", SS_RIGHT, x + 420, 585, 110, 18, 0);
+    Mk(L"STATIC", L"V.1.14", SS_RIGHT, x + 420, 620, 110, 18, 0);
+    if (!g_panelControls.empty()) g_panelControls.pop_back(); // Versao fixa em todas as abas.
     ShowPage(0);
 }
 
@@ -628,6 +690,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 if (g_log) {
                     const LONG len = (LONG)GetWindowTextLengthW(g_log);
                     SendMessageW(g_log, EM_SETSEL, len, len);
+                    const auto theme = Theme();
                     CHARFORMAT2W cf{};
                     cf.cbSize = sizeof(cf);
                     cf.dwMask = CFM_COLOR | CFM_BOLD | CFM_BACKCOLOR;
@@ -637,8 +700,8 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                         cf.crBackColor = RGB(8, 35, 62);
                     } else {
                         cf.dwEffects = 0;
-                        cf.crTextColor = RGB(238, 214, 164);
-                        cf.crBackColor = RGB(27, 22, 15);
+                        cf.crTextColor = theme.text;
+                        cf.crBackColor = theme.input;
                     }
                     SendMessageW(g_log, EM_SETCHARFORMAT, SCF_SELECTION, (LPARAM)&cf);
                     SendMessageW(g_log, EM_REPLACESEL, FALSE, (LPARAM)line->c_str());
@@ -680,24 +743,35 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             return 0;
         case WM_CREATE: {
             g_main = h; // Define o pai antes de criar os controles filhos.
-            g_darkBrush = CreateSolidBrush(RGB(12, 10, 8));
-            g_editBrush = CreateSolidBrush(RGB(27, 22, 15));
-            g_uiFont = CreateFontW(17, 0, 0, 0, FW_MEDIUM, FALSE, FALSE, FALSE,
-                DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+            Gdiplus::GdiplusStartupInput gdiplusInput; Gdiplus::GdiplusStartup(&g_gdiplusToken, &gdiplusInput, nullptr);
+            ApplyThemeBrushes();
             wchar_t exePath[MAX_PATH]{};
             GetModuleFileNameW(nullptr, exePath, MAX_PATH);
             std::wstring iconPath(exePath);
             const size_t iconSlash = iconPath.find_last_of(L"\\\\/");
             if (iconSlash != std::wstring::npos) iconPath.resize(iconSlash + 1);
             iconPath += L"GuiX.ico";
-            g_appIcon = (HICON)LoadImageW(nullptr, iconPath.c_str(), IMAGE_ICON, 64, 64, LR_LOADFROMFILE);
+            g_appIcon = (HICON)LoadImageW(nullptr, iconPath.c_str(), IMAGE_ICON, 32, 32, LR_LOADFROMFILE);
             if (g_appIcon) {
                 SendMessageW(h, WM_SETICON, ICON_BIG, (LPARAM)g_appIcon);
                 SendMessageW(h, WM_SETICON, ICON_SMALL, (LPARAM)g_appIcon);
             }
+            HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
+            if (dwm) {
+                using DwmSetWindowAttributeFn = HRESULT (WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
+                auto setDwm = reinterpret_cast<DwmSetWindowAttributeFn>(GetProcAddress(dwm, "DwmSetWindowAttribute"));
+                if (setDwm) {
+                    BOOL darkTitle = TRUE;
+                    HRESULT hr = setDwm(h, 20, &darkTitle, sizeof(darkTitle));
+                    if (FAILED(hr)) setDwm(h, 19, &darkTitle, sizeof(darkTitle));
+                }
+                FreeLibrary(dwm);
+            }
             LoadLibraryW(L"Msftedit.dll");
-            LoadMessages();
+            g_visualTheme = (int)GetPrivateProfileIntW(L"Visual", L"Tema", 0, ConfigPath().c_str());
+            if (g_visualTheme < 0 || g_visualTheme > 1) g_visualTheme = 0;
+            ApplyThemeBrushes();
+            LoadThemeLogo();
             BuildUi();
             {
                 int savedMinutes = (int)GetPrivateProfileIntW(L"Sessao", L"Minutos", 30, ConfigPath().c_str());
@@ -715,7 +789,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             } else {
                 Log(L"ERRO: não foi possível ativar a captura global do ALT. Código: %lu", GetLastError());
             }
-            SetTimer(h, 1, 90, nullptr);
+            SetTimer(h, 1, 33, nullptr);
             Log(L"GuiX Divulgador pronto!");
             return 0;
         }
@@ -726,215 +800,192 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         case WM_PAINT: {
             PAINTSTRUCT ps;
-            HDC dc = BeginPaint(h, &ps);
+            HDC targetDC = BeginPaint(h, &ps);
             RECT rc; GetClientRect(h, &rc);
-            HBRUSH panel = CreateSolidBrush(RGB(25, 19, 11));
-            RECT head = { 12, 12, rc.right - 12, 60 };
+            HDC bufferDC = CreateCompatibleDC(targetDC);
+            HBITMAP bufferBitmap = CreateCompatibleBitmap(targetDC, (std::max)(1, (int)rc.right), (std::max)(1, (int)rc.bottom));
+            HGDIOBJ oldBufferBitmap = bufferBitmap ? SelectObject(bufferDC, bufferBitmap) : nullptr;
+            HDC dc = bufferBitmap ? bufferDC : targetDC;
+            // Limpa a regiao invalidada antes de redesenhar, impedindo rastros dos flocos.
+            FillRect(dc, &ps.rcPaint, g_darkBrush);
+            const auto theme = Theme();
+            HBRUSH panel = CreateSolidBrush(theme.surface);
+            RECT head = { 12, 8, rc.right - 12, 66 };
             FillRect(dc, &head, panel);
-            HPEN pen = CreatePen(PS_SOLID, 2, RGB(225, 166, 52));
+            HPEN pen = CreatePen(PS_SOLID, 2, theme.accent);
             HGDIOBJ oldPen = SelectObject(dc, pen);
             HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
-            RoundRect(dc, 12, 12, rc.right - 12, 60, 12, 12);
+            RoundRect(dc, 12, 8, rc.right - 12, 66, 14, 14);
             SelectObject(dc, oldBrush);
             SelectObject(dc, oldPen);
             DeleteObject(pen);
             DeleteObject(panel);
 
-            // Emblema GuiX animado: aro duplo, estrela central e pontos orbitais.
-            const int cx = 43, cy = 36;
-            HPEN ring = CreatePen(PS_SOLID, 2, RGB(221, 164, 55));
-            HPEN inner = CreatePen(PS_SOLID, 1, RGB(112, 78, 29));
-            HBRUSH emblemFill = CreateSolidBrush(RGB(39, 27, 12));
-            HGDIOBJ prevPen = SelectObject(dc, ring);
-            HGDIOBJ prevBrush = SelectObject(dc, emblemFill);
-            Ellipse(dc, cx - 23, cy - 23, cx + 23, cy + 23);
-            SelectObject(dc, inner);
-            SelectObject(dc, GetStockObject(NULL_BRUSH));
-            Ellipse(dc, cx - 18, cy - 18, cx + 18, cy + 18);
-            SelectObject(dc, prevBrush);
-            SelectObject(dc, prevPen);
-            DeleteObject(ring); DeleteObject(inner); DeleteObject(emblemFill);
-
-            POINT star[10]{};
-            for (int i = 0; i < 10; ++i) {
-                const double angle = -1.57079632679 + i * 3.14159265359 / 5.0;
-                const int radius = (i % 2 == 0) ? 13 : 6;
-                star[i].x = cx + (int)(std::cos(angle) * radius);
-                star[i].y = cy + (int)(std::sin(angle) * radius);
-            }
-            HPEN starPen = CreatePen(PS_SOLID, 1, RGB(255, 218, 133));
-            HBRUSH starBrush = CreateSolidBrush(RGB(218, 151, 35));
-            prevPen = SelectObject(dc, starPen);
-            prevBrush = SelectObject(dc, starBrush);
-            Polygon(dc, star, 10);
-            SelectObject(dc, prevPen); SelectObject(dc, prevBrush);
-            DeleteObject(starPen); DeleteObject(starBrush);
-
-            for (int i = 0; i < 4; ++i) {
-                const double a = (g_animPhase * 0.055) + i * 1.57079632679;
-                const int ox = cx + (int)(std::cos(a) * 25);
-                const int oy = cy + (int)(std::sin(a) * 25);
-                const int r = (i == 0) ? 3 : 2;
-                HBRUSH glow = CreateSolidBrush(i == 0 ? RGB(255, 231, 165) : RGB(190, 132, 38));
-                HGDIOBJ old = SelectObject(dc, glow);
-                Ellipse(dc, ox-r, oy-r, ox+r+1, oy+r+1);
-                SelectObject(dc, old); DeleteObject(glow);
-            }
-
-            HFONT font = CreateFontW(30, 0, 0, 0, FW_HEAVY, TRUE, FALSE, FALSE,
-                DEFAULT_CHARSET, OUT_OUTLINE_PRECIS, CLIP_DEFAULT_PRECIS,
-                CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Bahnschrift");
-            HGDIOBJ oldFont = SelectObject(dc, font);
             SetBkMode(dc, TRANSPARENT);
             const wchar_t* brand = L"GuiX Divulgador";
-            int tx = 80;
-            for (int i = 0; brand[i] != 0; ++i) {
-                wchar_t ch[2] = { brand[i], 0 };
-                SIZE cw{};
-                GetTextExtentPoint32W(dc, ch, 1, &cw);
-                int wave = (i - (g_animPhase / 2)) % 18;
-                if (wave < 0) wave += 18;
-                COLORREF c = (wave < 3) ? RGB(255, 248, 214) :
-                             (wave < 8) ? RGB(255, 211, 111) : RGB(210, 151, 53);
-                SetTextColor(dc, RGB(66, 39, 10));
-                TextOutW(dc, tx - 2, 20, ch, 1);
-                SetTextColor(dc, c);
-                TextOutW(dc, tx, 18, ch, 1);
-                tx += cw.cx;
+            if (g_logoImage) {
+                Gdiplus::Graphics graphics(dc);
+                graphics.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+                graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+                const float iw = (float)g_logoImage->GetWidth(), ih = (float)g_logoImage->GetHeight();
+                // Logo menor e centralizada: mantém proporção e deixa respiro no cabeçalho.
+                const float scale = (std::min)(40.0f / iw, 40.0f / ih);
+                const float dw = iw * scale, dh = ih * scale;
+                graphics.DrawImage(g_logoImage, 25.0f + (40.0f - dw) / 2.0f, 17.0f + (40.0f - dh) / 2.0f, dw, dh);
             }
-            SelectObject(dc, oldFont);
-            DeleteObject(font);
+            {
+                Gdiplus::Graphics graphics(dc);
+                graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+                graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
+                Gdiplus::FontFamily family(L"Bahnschrift");
+                Gdiplus::GraphicsPath path;
+                Gdiplus::RectF textRect(82.0f, 14.0f, 390.0f, 48.0f);
+                Gdiplus::StringFormat format;
+                path.AddString(brand, -1, &family, Gdiplus::FontStyleBold, 29.0f, textRect, &format);
 
-            HFONT subFont = CreateFontW(10, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
-                DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Bahnschrift");
-            oldFont = SelectObject(dc, subFont);
-            SetTextColor(dc, RGB(165, 135, 83));
-            TextOutW(dc, 82, 43, L"PREMIUM AUTOMATION", 18);
-            SelectObject(dc, oldFont); DeleteObject(subFont);
+                // Brilho externo discreto e faixa neon branca que percorre o preenchimento.
+                const auto toColor = [](COLORREF c, BYTE a = 255) {
+                    return Gdiplus::Color(a, GetRValue(c), GetGValue(c), GetBValue(c));
+                };
+                const Gdiplus::Color glow = toColor(theme.accentBright, 95);
+                Gdiplus::Pen glowPen(glow, 3.2f);
+                glowPen.SetLineJoin(Gdiplus::LineJoinRound);
+                graphics.DrawPath(&glowPen, &path);
 
-            // Indicador de atividade discreto no canto superior direito.
-            HBRUSH led = CreateSolidBrush((g_animPhase % 12 < 6) ? RGB(93, 214, 151) : RGB(49, 125, 87));
-            HGDIOBJ oldLed = SelectObject(dc, led);
-            Ellipse(dc, rc.right - 126, 29, rc.right - 116, 39);
-            SelectObject(dc, oldLed); DeleteObject(led);
-            HFONT stateFont = CreateFontW(10, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
-                DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Bahnschrift");
-            oldFont = SelectObject(dc, stateFont);
-            SetTextColor(dc, RGB(180, 190, 164));
-            TextOutW(dc, rc.right - 110, 29, L"SYSTEM READY", 12);
-            SelectObject(dc, oldFont); DeleteObject(stateFont);
+                Gdiplus::Color colors[5] = {
+                    toColor(theme.accent),
+                    toColor(theme.accentBright),
+                    Gdiplus::Color(255, 255, 255, 255),
+                    toColor(theme.accentBright),
+                    toColor(theme.accent)
+                };
+                Gdiplus::REAL stops[5] = { 0.0f, 0.38f, 0.50f, 0.62f, 1.0f };
+                Gdiplus::LinearGradientBrush neonBrush(
+                    Gdiplus::Rect(82, 14, 530, 48),
+                    colors[0], colors[4], Gdiplus::LinearGradientModeHorizontal);
+                neonBrush.SetInterpolationColors(colors, stops, 5);
+                neonBrush.SetWrapMode(Gdiplus::WrapModeTileFlipX);
+                Gdiplus::Matrix sweep;
+                const float offset = (float)((g_animPhase * 2) % 530);
+                sweep.Translate(-530.0f + offset, 0.0f);
+                neonBrush.SetTransform(&sweep);
+                graphics.FillPath(&neonBrush, &path);
+            }
 
-            // Neve premium em camadas: flocos pequenos ao fundo e cristais maiores em primeiro plano.
-            const int snowWidth = (std::max)(1, (int)rc.right - 36);
-            const int snowHeight = (std::max)(1, (int)rc.bottom - 92);
-            HPEN snowPens[3] = {
-                CreatePen(PS_SOLID, 1, RGB(88, 82, 70)),
-                CreatePen(PS_SOLID, 1, RGB(151, 132, 96)),
-                CreatePen(PS_SOLID, 1, RGB(224, 211, 181))
-            };
-            HGDIOBJ oldSnowPen = SelectObject(dc, snowPens[0]);
-            for (int i = 0; i < 58; ++i) {
-                const int speed = 1 + (i % 4);
-                const int drift = (int)(std::sin((g_animPhase + i * 17) * 0.035) * (3 + i % 5));
-                int sx = 18 + (i * 97 + g_animPhase * speed / 3 + drift + snowWidth * 4) % snowWidth;
-                int sy = 72 + (i * 61 + g_animPhase * speed) % snowHeight;
-                const int size = (i % 13 == 0) ? 4 : ((i % 4 == 0) ? 3 : 1);
-                SelectObject(dc, snowPens[i % 3]);
-                if (size <= 1) {
-                    MoveToEx(dc, sx, sy, nullptr); LineTo(dc, sx + 1, sy + 1);
-                } else {
-                    MoveToEx(dc, sx - size, sy, nullptr); LineTo(dc, sx + size + 1, sy);
-                    MoveToEx(dc, sx, sy - size, nullptr); LineTo(dc, sx, sy + size + 1);
-                    if (size == 4) {
-                        MoveToEx(dc, sx - 2, sy - 2, nullptr); LineTo(dc, sx + 3, sy + 3);
-                        MoveToEx(dc, sx + 2, sy - 2, nullptr); LineTo(dc, sx - 3, sy + 3);
-                    }
+            // Neve premium: partículas circulares suavizadas, translúcidas e em três planos.
+            // Sem cruzes ou riscos; deriva lateral sutil para simular flocos levados pelo vento.
+            {
+                Gdiplus::Graphics snowGraphics(dc);
+                snowGraphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+                snowGraphics.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+                const int spanX = (std::max)(1, (int)rc.right - 24);
+                const int spanY = (std::max)(1, (int)rc.bottom - 112);
+                for (int i = 0; i < 34; ++i) {
+                    const int layer = i % 3;
+                    const float speed = 0.55f + layer * 0.38f + (i % 4) * 0.09f;
+                    const float phase = (float)(g_animPhase * speed + i * 37);
+                    const int baseX = 12 + ((i * 137 + 53) % spanX);
+                    const float sway = (float)(((g_animPhase / 3 + i * 11) % 25) - 12) * (0.12f + layer * 0.08f);
+                    const float x = (float)baseX + sway;
+                    const float y = 72.0f + (float)((int)phase % spanY);
+                    const float radius = 0.85f + layer * 0.48f + (i % 4) * 0.12f;
+                    const BYTE alpha = (BYTE)(65 + layer * 35 + (i % 3) * 8);
+                    const bool accentFlake = (i % 9 == 0);
+                    const Gdiplus::Color tint = accentFlake
+                        ? Gdiplus::Color((BYTE)(alpha * 0.55f), GetRValue(theme.accentBright), GetGValue(theme.accentBright), GetBValue(theme.accentBright))
+                        : Gdiplus::Color(alpha, 245, 248, 255);
+                    Gdiplus::SolidBrush halo(Gdiplus::Color((BYTE)(alpha * 0.16f), tint.GetR(), tint.GetG(), tint.GetB()));
+                    Gdiplus::SolidBrush flake(tint);
+                    snowGraphics.FillEllipse(&halo, x - radius * 2.0f, y - radius * 2.0f, radius * 4.0f, radius * 4.0f);
+                    snowGraphics.FillEllipse(&flake, x - radius, y - radius, radius * 2.0f, radius * 2.0f);
                 }
             }
-            SelectObject(dc, oldSnowPen);
-            for (HPEN p : snowPens) DeleteObject(p);
+            if (bufferBitmap) {
+                BitBlt(targetDC, ps.rcPaint.left, ps.rcPaint.top,
+                    ps.rcPaint.right - ps.rcPaint.left, ps.rcPaint.bottom - ps.rcPaint.top,
+                    bufferDC, ps.rcPaint.left, ps.rcPaint.top, SRCCOPY);
+                SelectObject(bufferDC, oldBufferBitmap);
+                DeleteObject(bufferBitmap);
+                DeleteDC(bufferDC);
+            }
             EndPaint(h, &ps);
             return 0;
         }
         case WM_TIMER:
             ++g_animPhase;
-            InvalidateRect(h, nullptr, FALSE);
+            // Atualiza apenas o cabeçalho do neon e a área da neve, sem apagar a janela inteira.
+            // A animação redesenha somente a faixa do texto; a logo fica estática.
+            { RECT headerArea{ 78, 8, 620, 66 }; InvalidateRect(h, &headerArea, FALSE); }
+            { RECT snowArea{ 12, 72, 620, 620 }; InvalidateRect(h, &snowArea, FALSE); }
             return 0;
         case WM_CTLCOLORSTATIC: {
             HDC dc = (HDC)w;
             if ((HWND)l == g_countdown) {
                 SetTextColor(dc, RGB(255, 45, 45));
-                SetBkColor(dc, RGB(12, 10, 8));
+                SetBkColor(dc, RGB(5, 7, 12));
                 SetBkMode(dc, OPAQUE);
                 return (LRESULT)g_darkBrush;
             }
-            SetTextColor(dc, RGB(238, 214, 164));
-            SetBkColor(dc, RGB(12, 10, 8));
+            wchar_t staticText[256]{};
+            GetWindowTextW((HWND)l, staticText, 256);
+            const auto theme = Theme();
+            if (staticText[0] == 0x26A0) SetTextColor(dc, theme.accentBright);
+            else if (wcsstr(staticText, L"CONFIGURAÇÕES") || wcsstr(staticText, L"ATIVIDADE") || wcsstr(staticText, L"TROCA AUTOMÁTICA") || wcsstr(staticText, L"ESCOLHA QUAL") || wcsstr(staticText, L"PERSONALIZE")) SetTextColor(dc, theme.accentBright);
+            else SetTextColor(dc, theme.text);
+            SetBkColor(dc, theme.bg);
             SetBkMode(dc, OPAQUE);
             return (LRESULT)g_darkBrush;
         }
+        case WM_CTLCOLORLISTBOX: {
+            HDC dc = (HDC)w; const auto theme = Theme();
+            SetTextColor(dc, theme.text); SetBkColor(dc, theme.input); return (LRESULT)g_editBrush;
+        }
         case WM_CTLCOLOREDIT: {
             HDC dc = (HDC)w;
-            SetTextColor(dc, RGB(255, 237, 196));
-            SetBkColor(dc, RGB(27, 22, 15));
+            const auto theme = Theme();
+            SetTextColor(dc, theme.text);
+            SetBkColor(dc, theme.input);
             return (LRESULT)g_editBrush;
         }
         case WM_DRAWITEM: {
             DRAWITEMSTRUCT* dis = (DRAWITEMSTRUCT*)l;
-            if (dis->CtlType == ODT_STATIC &&
-                (dis->CtlID == ID_HINT_MAIN || dis->CtlID == ID_HINT_CUSTOM ||
-                 dis->CtlID == ID_HINT_SESSION || dis->CtlID == ID_HINT_ALT)) {
-                HBRUSH bubble = CreateSolidBrush(RGB(58, 34, 13));
-                HPEN outline = CreatePen(PS_SOLID, 1, RGB(231, 139, 43));
-                HGDIOBJ oldPen = SelectObject(dis->hDC, outline);
-                HGDIOBJ oldBrush = SelectObject(dis->hDC, bubble);
-                RoundRect(dis->hDC, dis->rcItem.left + 1, dis->rcItem.top + 1,
-                    dis->rcItem.right - 1, dis->rcItem.bottom - 1, 12, 12);
-                SelectObject(dis->hDC, oldPen);
-                SelectObject(dis->hDC, oldBrush);
-                DeleteObject(outline);
-                DeleteObject(bubble);
-
-                RECT accent = dis->rcItem;
-                accent.left += 8; accent.top += 7; accent.bottom -= 7; accent.right = accent.left + 3;
-                HBRUSH accentBrush = CreateSolidBrush(RGB(255, 157, 54));
-                FillRect(dis->hDC, &accent, accentBrush);
-                DeleteObject(accentBrush);
-
-                RECT textRect = dis->rcItem;
-                textRect.left += 19; textRect.right -= 10;
-                textRect.top += 3; textRect.bottom -= 3;
+            const auto theme = Theme();
+            if (dis->CtlType == ODT_STATIC) {
+                wchar_t tip[512]{}; GetWindowTextW(dis->hwndItem, tip, 512);
+                RECT r = dis->rcItem; HBRUSH bg = CreateSolidBrush(theme.accentSoft); HPEN edge = CreatePen(PS_SOLID, 1, theme.border);
+                HGDIOBJ op = SelectObject(dis->hDC, edge); HGDIOBJ ob = SelectObject(dis->hDC, bg);
+                RoundRect(dis->hDC, r.left, r.top, r.right, r.bottom, 10, 10);
+                SelectObject(dis->hDC, op); SelectObject(dis->hDC, ob); DeleteObject(edge); DeleteObject(bg);
                 SetBkMode(dis->hDC, TRANSPARENT);
-                SetTextColor(dis->hDC, RGB(255, 226, 188));
-                HFONT hintFont = CreateFontW(13, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
-                    DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                    CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
-                HGDIOBJ previousFont = SelectObject(dis->hDC, hintFont);
-                wchar_t hint[512]{};
-                GetWindowTextW(dis->hwndItem, hint, (int)_countof(hint));
-                DrawTextW(dis->hDC, hint, -1, &textRect, DT_LEFT | DT_VCENTER | DT_WORDBREAK);
-                SelectObject(dis->hDC, previousFont);
-                DeleteObject(hintFont);
+                HFONT warningFont = CreateFontW(22, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_OUTLINE_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI Symbol");
+                HGDIOBJ oldWarningFont = SelectObject(dis->hDC, warningFont);
+                SetTextColor(dis->hDC, theme.accentBright);
+                const wchar_t warningGlyph[] = L"\u26A0";
+                TextOutW(dis->hDC, r.left+8, r.top+2, warningGlyph, 1);
+                SelectObject(dis->hDC, oldWarningFont); DeleteObject(warningFont);
+                HFONT tipFont = CreateFontW(15, 0, 0, 0, FW_MEDIUM, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_OUTLINE_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+                oldWarningFont = SelectObject(dis->hDC, tipFont);
+                RECT tr = {r.left+34,r.top+2,r.right-8,r.bottom-2}; DrawTextW(dis->hDC, tip, -1, &tr, DT_LEFT|DT_VCENTER|DT_WORDBREAK);
+                SelectObject(dis->hDC, oldWarningFont); DeleteObject(tipFont);
                 return TRUE;
             }
             if (dis->CtlType == ODT_BUTTON) {
-                if (dis->CtlID == ID_TAB || dis->CtlID == ID_TAB_CUSTOM || dis->CtlID == ID_TAB_SESSION) {
+                if (dis->CtlID == ID_TAB || dis->CtlID == ID_TAB_CUSTOM || dis->CtlID == ID_TAB_SESSION || dis->CtlID == ID_TAB_CONFIG) {
                     const bool active = (dis->CtlID == ID_TAB && g_activePage == 0) ||
                                         (dis->CtlID == ID_TAB_CUSTOM && g_activePage == 1) ||
-                                        (dis->CtlID == ID_TAB_SESSION && g_activePage == 2);
-                    COLORREF tabFill = active ? RGB(49, 32, 10) : RGB(19, 16, 13);
+                                        (dis->CtlID == ID_TAB_SESSION && g_activePage == 2) ||
+                                        (dis->CtlID == ID_TAB_CONFIG && g_activePage == 3);
+                    COLORREF tabFill = active ? theme.accentSoft : theme.surface;
                     HBRUSH tb = CreateSolidBrush(tabFill);
                     HPEN tp = CreatePen(PS_SOLID, active ? 2 : 1,
-                        active ? RGB(242, 181, 55) : RGB(105, 79, 39));
+                        active ? theme.accentBright : theme.border);
                     HGDIOBJ op = SelectObject(dis->hDC, tp);
                     HGDIOBJ ob = SelectObject(dis->hDC, tb);
                     RoundRect(dis->hDC, dis->rcItem.left + 1, dis->rcItem.top + 1,
                         dis->rcItem.right - 1, dis->rcItem.bottom - 1, 12, 12);
                     SelectObject(dis->hDC, op); SelectObject(dis->hDC, ob);
                     SetBkMode(dis->hDC, TRANSPARENT);
-                    SetTextColor(dis->hDC, active ? RGB(255, 218, 126) : RGB(177, 151, 103));
+                    SetTextColor(dis->hDC, active ? theme.accentBright : theme.muted);
                     HFONT tf = CreateFontW(15, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
                         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                         CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Bahnschrift");
@@ -945,21 +996,21 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                     DeleteObject(tf); DeleteObject(tb); DeleteObject(tp);
                     return TRUE;
                 }
-                COLORREF fill = (dis->CtlID == ID_START || dis->CtlID == ID_SESSION_START) ? RGB(142, 96, 20) :
-                                (dis->CtlID == ID_STOP || dis->CtlID == ID_SESSION_PAUSE) ? RGB(93, 35, 27) : RGB(67, 49, 25);
+                COLORREF fill = (dis->CtlID == ID_START || dis->CtlID == ID_SESSION_START) ? RGB(18, 105, 78) :
+                                (dis->CtlID == ID_STOP || dis->CtlID == ID_SESSION_PAUSE) ? RGB(105, 30, 43) : theme.raised;
                 if (dis->itemState & ODS_SELECTED)
-                    fill = (dis->CtlID == ID_START || dis->CtlID == ID_SESSION_START) ? RGB(105, 70, 15) :
-                           (dis->CtlID == ID_STOP || dis->CtlID == ID_SESSION_PAUSE) ? RGB(68, 25, 20) : RGB(48, 35, 18);
+                    fill = (dis->CtlID == ID_START || dis->CtlID == ID_SESSION_START) ? RGB(12, 75, 57) :
+                           (dis->CtlID == ID_STOP || dis->CtlID == ID_SESSION_PAUSE) ? RGB(76, 22, 34) : theme.accentSoft;
                 HBRUSH br = CreateSolidBrush(fill);
-                HPEN pn = CreatePen(PS_SOLID, 1, (dis->CtlID == ID_START || dis->CtlID == ID_SESSION_START) ? RGB(255, 210, 95) :
-                                    (dis->CtlID == ID_STOP || dis->CtlID == ID_SESSION_PAUSE) ? RGB(190, 92, 65) : RGB(185, 143, 70));
+                HPEN pn = CreatePen(PS_SOLID, 1, (dis->CtlID == ID_START || dis->CtlID == ID_SESSION_START) ? RGB(75, 235, 180) :
+                                    (dis->CtlID == ID_STOP || dis->CtlID == ID_SESSION_PAUSE) ? RGB(255, 105, 130) : theme.accent);
                 HGDIOBJ op = SelectObject(dis->hDC, pn);
                 HGDIOBJ ob = SelectObject(dis->hDC, br);
                 RoundRect(dis->hDC, dis->rcItem.left + 1, dis->rcItem.top + 1,
                     dis->rcItem.right - 1, dis->rcItem.bottom - 1, 12, 12);
                 SelectObject(dis->hDC, op); SelectObject(dis->hDC, ob);
                 SetBkMode(dis->hDC, TRANSPARENT);
-                SetTextColor(dis->hDC, RGB(255, 255, 255));
+                SetTextColor(dis->hDC, theme.text);
                 HFONT bf = CreateFontW(16, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
                     DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                     CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Bahnschrift");
@@ -990,6 +1041,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                     InvalidateRect(GetDlgItem(g_main, ID_TAB), nullptr, TRUE);
                     InvalidateRect(GetDlgItem(g_main, ID_TAB_CUSTOM), nullptr, TRUE);
                     InvalidateRect(GetDlgItem(g_main, ID_TAB_SESSION), nullptr, TRUE);
+                    InvalidateRect(GetDlgItem(g_main, ID_TAB_CONFIG), nullptr, TRUE);
                     break;
                 case ID_TAB_CUSTOM:
                     g_activePage = 1; ShowPage(1);
@@ -997,6 +1049,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                     InvalidateRect(GetDlgItem(g_main, ID_TAB), nullptr, TRUE);
                     InvalidateRect(GetDlgItem(g_main, ID_TAB_CUSTOM), nullptr, TRUE);
                     InvalidateRect(GetDlgItem(g_main, ID_TAB_SESSION), nullptr, TRUE);
+                    InvalidateRect(GetDlgItem(g_main, ID_TAB_CONFIG), nullptr, TRUE);
                     break;
                 case ID_TAB_SESSION:
                     g_activePage = 2; ShowPage(2);
@@ -1004,7 +1057,14 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                     InvalidateRect(GetDlgItem(g_main, ID_TAB), nullptr, TRUE);
                     InvalidateRect(GetDlgItem(g_main, ID_TAB_CUSTOM), nullptr, TRUE);
                     InvalidateRect(GetDlgItem(g_main, ID_TAB_SESSION), nullptr, TRUE);
+                    InvalidateRect(GetDlgItem(g_main, ID_TAB_CONFIG), nullptr, TRUE);
                     break;
+                case ID_TAB_CONFIG:
+                    g_activePage = 3; ShowPage(3);
+                    for (int id : { ID_TAB, ID_TAB_CUSTOM, ID_TAB_SESSION, ID_TAB_CONFIG }) InvalidateRect(GetDlgItem(g_main, id), nullptr, TRUE);
+                    break;
+                case ID_THEME_GOLD: g_visualTheme = 0; ApplyThemeBrushes(); LoadThemeLogo(); ApplyLogTheme(); WritePrivateProfileStringW(L"Visual", L"Tema", L"0", ConfigPath().c_str()); RedrawWindow(g_main, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW); Log(L"Tema dourado/preto aplicado em toda a interface."); break;
+                case ID_THEME_PURPLE: g_visualTheme = 1; ApplyThemeBrushes(); LoadThemeLogo(); ApplyLogTheme(); WritePrivateProfileStringW(L"Visual", L"Tema", L"1", ConfigPath().c_str()); RedrawWindow(g_main, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW); Log(L"Tema roxo/preto aplicado em toda a interface."); break;
                 case ID_START: Start(); break;
                 case ID_STOP: Stop(); break;
                 case ID_CLEAR: SetWindowTextW(g_log, L""); break;
@@ -1196,8 +1256,12 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             }
             if (g_darkBrush) DeleteObject(g_darkBrush);
             if (g_editBrush) DeleteObject(g_editBrush);
-            if (g_uiFont) DeleteObject(g_uiFont);
-            if (g_appIcon) DestroyIcon(g_appIcon);
+            if (g_appIcon) { DestroyIcon(g_appIcon); g_appIcon = nullptr; }
+            if (g_appIconBig) { DestroyIcon(g_appIconBig); g_appIconBig = nullptr; }
+            if (g_appIconSmall) { DestroyIcon(g_appIconSmall); g_appIconSmall = nullptr; }
+            if (g_logoImage) { delete g_logoImage; g_logoImage = nullptr; }
+            if (g_logoStream) { g_logoStream->Release(); g_logoStream = nullptr; }
+            if (g_gdiplusToken) { Gdiplus::GdiplusShutdown(g_gdiplusToken); g_gdiplusToken = 0; }
             PostQuitMessage(0);
             return 0;
     }
@@ -1374,10 +1438,15 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int) {
     CheckForUpdates();
     INITCOMMONCONTROLSEX controls{ sizeof(controls), ICC_TAB_CLASSES };
     InitCommonControlsEx(&controls);
+    // Ícones incorporados no executável: a atualização de um único EXE mantém a identidade visual.
+    g_appIconBig = (HICON)LoadImageW(inst, MAKEINTRESOURCEW(IDI_GUIX_APP), IMAGE_ICON, 48, 48, LR_DEFAULTCOLOR);
+    g_appIconSmall = (HICON)LoadImageW(inst, MAKEINTRESOURCEW(IDI_GUIX_APP), IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR);
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = WndProc;
     wc.hInstance = inst;
+    wc.hIcon = g_appIconBig;
+    wc.hIconSm = g_appIconSmall;
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
     wc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
     wc.lpszClassName = L"GtaSpam";
