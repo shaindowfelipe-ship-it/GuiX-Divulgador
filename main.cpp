@@ -677,7 +677,7 @@ static void BuildUi() {
     Mk(L"STATIC", L"DICA: os avisos importantes são identificados pelo triângulo de alerta premium.", SS_OWNERDRAW, x, 340, 510, 34, 0);
 
     g_buildPage = 0;
-    Mk(L"STATIC", L"V.1.14", SS_RIGHT, x + 420, 620, 110, 18, 0);
+    Mk(L"STATIC", L"V.1.04", SS_RIGHT, x + 420, 620, 110, 18, 0);
     if (!g_panelControls.empty()) g_panelControls.pop_back(); // Versao fixa em todas as abas.
     ShowPage(0);
 }
