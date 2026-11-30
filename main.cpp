@@ -22,13 +22,14 @@
 #pragma comment(lib, "wininet.lib")
 #pragma comment(lib, "shell32.lib")
 
-static constexpr wchar_t GUIX_VERSION[] = L"1.0.1";
+static constexpr wchar_t GUIX_VERSION[] = L"1.0.2";
 static constexpr char GUIX_RELEASE_API[] = "https://api.github.com/repos/shaindowfelipe-ship-it/GuiX-Divulgador/releases/latest";
 
 enum { ID_INTERVAL, ID_BURST, ID_REST, ID_START, ID_STOP,
        ID_LOG, ID_STATUS, ID_CLEAR, ID_TAB, ID_MSG_EDIT, ID_MSG_COUNT,
        ID_MSG_SAVE, ID_MSG1, ID_MSG2, ID_MSG3, ID_MSG4, ID_MSG5, ID_MSG6, ID_MSG7, ID_MSG8, ID_MSG9, ID_MSG10, ID_TAB_CUSTOM, ID_COUNTDOWN,
-       ID_TAB_SESSION, ID_SESSION_START, ID_SESSION_PAUSE, ID_SESSION_RESET, ID_SESSION_STATUS, ID_SESSION_MINUTES, ID_SESSION_NOW };
+       ID_TAB_SESSION, ID_SESSION_START, ID_SESSION_PAUSE, ID_SESSION_RESET, ID_SESSION_STATUS, ID_SESSION_MINUTES, ID_SESSION_NOW,
+       ID_HINT_MAIN = 5001, ID_HINT_CUSTOM = 5002, ID_HINT_SESSION = 5003, ID_HINT_ALT = 5004 };
 
 static constexpr UINT WM_APP_LOG = WM_APP + 1;
 static constexpr UINT WM_APP_STATUS = WM_APP + 2;
@@ -58,6 +59,7 @@ static std::atomic<bool> g_sessionTransition{false};
 static std::atomic<bool> g_messageInProgress{false};
 static HBRUSH g_darkBrush = nullptr;
 static HBRUSH g_editBrush = nullptr;
+static HFONT g_uiFont = nullptr;
 static HICON g_appIcon = nullptr;
 static int g_animPhase = 0;
 static int g_activePage = 0;
@@ -153,11 +155,16 @@ static HWND Mk(const wchar_t* cls, const wchar_t* txt, DWORD style,
     HWND control = CreateWindowExW(ex, cls, txt, WS_CHILD | WS_VISIBLE | style,
                            x, y, w, h, g_main, (HMENU)(INT_PTR)id, nullptr, nullptr);
     if (control) {
+        if (g_uiFont) SendMessageW(control, WM_SETFONT, (WPARAM)g_uiFont, TRUE);
         if (g_buildPage == 0) g_panelControls.push_back(control);
         else if (g_buildPage == 1) g_customControls.push_back(control);
         else g_sessionControls.push_back(control);
     }
     return control;
+}
+
+static HWND MkHint(const wchar_t* text, int x, int y, int w, int h, int id) {
+    return Mk(L"STATIC", text, SS_OWNERDRAW, x, y, w, h, id);
 }
 
 static HWND FindGame() {
@@ -552,8 +559,8 @@ static void BuildUi() {
 
     Mk(L"STATIC", L"Descanso após todas as mensagens (minutos)", 0, x + 220, 152, 250, 18, 0);
     g_rest = Mk(L"EDIT", L"1", ES_NUMBER | ES_CENTER, x + 220, 174, 190, 32, ID_REST, WS_EX_CLIENTEDGE);
-    Mk(L"STATIC", L"Após a última mensagem preenchida, inicia um novo ciclo automaticamente.", 0,
-       x, 222, 500, 20, 0);
+    MkHint(L"DICA  |  Após a última mensagem preenchida, um novo ciclo começa automaticamente.",
+       x, 218, 502, 34, ID_HINT_MAIN);
     Mk(L"BUTTON", L"INICIAR BOT", BS_OWNERDRAW | BS_DEFPUSHBUTTON, x, 262, 150, 44, ID_START);
     Mk(L"BUTTON", L"PARAR", BS_OWNERDRAW, x + 166, 262, 150, 44, ID_STOP);
     Mk(L"BUTTON", L"LIMPAR LOG", BS_OWNERDRAW, x + 332, 262, 150, 44, ID_CLEAR);
@@ -590,8 +597,8 @@ static void BuildUi() {
     g_messageCount = Mk(L"STATIC", L"0 / 140 caracteres",
                         0, x, 448, 510, 22, ID_MSG_COUNT);
     Mk(L"BUTTON", L"SALVAR ALTERAÇÕES", BS_OWNERDRAW, x, 482, 210, 42, ID_MSG_SAVE);
-    Mk(L"STATIC", L"Slots vazios são ignorados. O bot envia somente as mensagens preenchidas, em ordem.",
-        0, x, 536, 510, 32, 0);
+    MkHint(L"DICA  |  Slots vazios são ignorados. Só as mensagens preenchidas são enviadas, em sequência.",
+        x, 536, 502, 38, ID_HINT_CUSTOM);
 
     g_buildPage = 2;
     Mk(L"STATIC", L"TROCA AUTOMÁTICA DE SESSÃO", 0, x, 126, 480, 24, 0);
@@ -603,13 +610,13 @@ static void BuildUi() {
     Mk(L"BUTTON", L"PAUSAR", BS_OWNERDRAW, x + 170, 294, 145, 46, ID_SESSION_PAUSE);
     Mk(L"BUTTON", L"REINICIAR", BS_OWNERDRAW, x + 330, 294, 155, 46, ID_SESSION_RESET);
     Mk(L"BUTTON", L"TROCAR AGORA", BS_OWNERDRAW, x, 354, 485, 44, ID_SESSION_NOW);
-    Mk(L"STATIC", L"Ao trocar, o divulgador termina a mensagem atual, pausa os envios e retoma da próxima mensagem após a tentativa de troca.",
-        0, x, 416, 510, 48, 0);
-    Mk(L"STATIC", L"ALT solicita imediatamente a troca para uma nova Sessão Pública. O GTA ainda precisa do fluxo de troca do próprio jogo.",
-        0, x, 478, 510, 58, 0);
+    MkHint(L"AVISO  |  Ao trocar, o divulgador conclui a mensagem atual, pausa os envios e continua pela próxima após a tentativa de troca.",
+        x, 412, 502, 48, ID_HINT_SESSION);
+    MkHint(L"ATALHO  |  ALT solicita a troca para uma nova Sessão Pública. A confirmação continua sendo feita pelo próprio GTA.",
+        x, 470, 502, 48, ID_HINT_ALT);
 
     g_buildPage = 0;
-    Mk(L"STATIC", L"V.1.15", SS_RIGHT, x + 420, 585, 110, 18, 0);
+    Mk(L"STATIC", L"V.1.16", SS_RIGHT, x + 420, 585, 110, 18, 0);
     ShowPage(0);
 }
 
@@ -675,6 +682,9 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             g_main = h; // Define o pai antes de criar os controles filhos.
             g_darkBrush = CreateSolidBrush(RGB(12, 10, 8));
             g_editBrush = CreateSolidBrush(RGB(27, 22, 15));
+            g_uiFont = CreateFontW(17, 0, 0, 0, FW_MEDIUM, FALSE, FALSE, FALSE,
+                DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
             wchar_t exePath[MAX_PATH]{};
             GetModuleFileNameW(nullptr, exePath, MAX_PATH);
             std::wstring iconPath(exePath);
@@ -873,6 +883,42 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         case WM_DRAWITEM: {
             DRAWITEMSTRUCT* dis = (DRAWITEMSTRUCT*)l;
+            if (dis->CtlType == ODT_STATIC &&
+                (dis->CtlID == ID_HINT_MAIN || dis->CtlID == ID_HINT_CUSTOM ||
+                 dis->CtlID == ID_HINT_SESSION || dis->CtlID == ID_HINT_ALT)) {
+                HBRUSH bubble = CreateSolidBrush(RGB(58, 34, 13));
+                HPEN outline = CreatePen(PS_SOLID, 1, RGB(231, 139, 43));
+                HGDIOBJ oldPen = SelectObject(dis->hDC, outline);
+                HGDIOBJ oldBrush = SelectObject(dis->hDC, bubble);
+                RoundRect(dis->hDC, dis->rcItem.left + 1, dis->rcItem.top + 1,
+                    dis->rcItem.right - 1, dis->rcItem.bottom - 1, 12, 12);
+                SelectObject(dis->hDC, oldPen);
+                SelectObject(dis->hDC, oldBrush);
+                DeleteObject(outline);
+                DeleteObject(bubble);
+
+                RECT accent = dis->rcItem;
+                accent.left += 8; accent.top += 7; accent.bottom -= 7; accent.right = accent.left + 3;
+                HBRUSH accentBrush = CreateSolidBrush(RGB(255, 157, 54));
+                FillRect(dis->hDC, &accent, accentBrush);
+                DeleteObject(accentBrush);
+
+                RECT textRect = dis->rcItem;
+                textRect.left += 19; textRect.right -= 10;
+                textRect.top += 3; textRect.bottom -= 3;
+                SetBkMode(dis->hDC, TRANSPARENT);
+                SetTextColor(dis->hDC, RGB(255, 226, 188));
+                HFONT hintFont = CreateFontW(13, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+                    DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                    CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+                HGDIOBJ previousFont = SelectObject(dis->hDC, hintFont);
+                wchar_t hint[512]{};
+                GetWindowTextW(dis->hwndItem, hint, (int)_countof(hint));
+                DrawTextW(dis->hDC, hint, -1, &textRect, DT_LEFT | DT_VCENTER | DT_WORDBREAK);
+                SelectObject(dis->hDC, previousFont);
+                DeleteObject(hintFont);
+                return TRUE;
+            }
             if (dis->CtlType == ODT_BUTTON) {
                 if (dis->CtlID == ID_TAB || dis->CtlID == ID_TAB_CUSTOM || dis->CtlID == ID_TAB_SESSION) {
                     const bool active = (dis->CtlID == ID_TAB && g_activePage == 0) ||
@@ -1150,6 +1196,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             }
             if (g_darkBrush) DeleteObject(g_darkBrush);
             if (g_editBrush) DeleteObject(g_editBrush);
+            if (g_uiFont) DeleteObject(g_uiFont);
             if (g_appIcon) DestroyIcon(g_appIcon);
             PostQuitMessage(0);
             return 0;
