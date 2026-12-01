@@ -27,7 +27,7 @@
 #pragma comment(lib, "wininet.lib")
 #pragma comment(lib, "shell32.lib")
 
-static constexpr wchar_t GUIX_VERSION[] = L"1.0.5";
+static constexpr wchar_t GUIX_VERSION[] = L"1.0.6";
 static constexpr char GUIX_RELEASE_API[] = "https://api.github.com/repos/shaindowfelipe-ship-it/GuiX-Divulgador/releases/latest";
 
 enum { ID_INTERVAL, ID_BURST, ID_REST, ID_START, ID_STOP,
@@ -375,7 +375,7 @@ static void LoadMessages() {
         GetPrivateProfileStringW(L"Mensagens", key, defaults[i], value,
                                  (DWORD)_countof(value), ConfigPath().c_str());
         MENSAGENS[i] = value;
-        if (MENSAGENS[i].size() > 140) MENSAGENS[i].resize(140);
+        if (MENSAGENS[i].size() > 200) MENSAGENS[i].resize(200);
     }
 }
 
@@ -384,7 +384,7 @@ static void UpdateMessageCount() {
     const int count = GetWindowTextLengthW(g_messageEdit);
     wchar_t label[160]{};
     _snwprintf_s(label, _countof(label), _TRUNCATE,
-        L"%d / 140 caracteres", count);
+        L"%d / 200 caracteres", count);
     SetWindowTextW(g_messageCount, label);
 }
 
@@ -409,7 +409,7 @@ static void SaveEditorMessage() {
     for (wchar_t& ch : value) {
         if (ch == L'\r' || ch == L'\n') ch = L' ';
     }
-    if (value.size() > 140) value.resize(140);
+    if (value.size() > 200) value.resize(200);
     SetWindowTextW(g_messageEdit, value.c_str());
     UpdateMessageCount();
     wchar_t key[24]{};
@@ -671,11 +671,11 @@ static void BuildUi() {
         const int col = i % 5, row = i / 5;
         Mk(L"BUTTON", label, BS_OWNERDRAW, x + col * (buttonW + gap), 154 + row * 44, buttonW, 36, ids[i]);
     }
-    Mk(L"STATIC", L"TEXTO DA MENSAGEM SELECIONADA (MÁXIMO 140 CARACTERES)", 0, x, 248, 500, 18, 0);
+    Mk(L"STATIC", L"TEXTO DA MENSAGEM SELECIONADA (MÁXIMO 200 CARACTERES)", 0, x, 248, 500, 18, 0);
     g_messageEdit = Mk(L"EDIT", L"", ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL |
                        WS_TABSTOP | ES_WANTRETURN, x, 272, 502, 170, ID_MSG_EDIT, WS_EX_CLIENTEDGE);
-    SendMessageW(g_messageEdit, EM_LIMITTEXT, 140, 0);
-    g_messageCount = Mk(L"STATIC", L"0 / 140 caracteres",
+    SendMessageW(g_messageEdit, EM_LIMITTEXT, 200, 0);
+    g_messageCount = Mk(L"STATIC", L"0 / 200 caracteres",
                         0, x, 448, 510, 22, ID_MSG_COUNT);
     Mk(L"BUTTON", L"SALVAR ALTERAÇÕES", BS_OWNERDRAW, x, 482, 210, 42, ID_MSG_SAVE);
     Mk(L"STATIC", L"DICA: slots vazios são ignorados; somente mensagens preenchidas são enviadas, em sequência.", SS_OWNERDRAW, x, 536, 510, 32, 0);
@@ -705,7 +705,7 @@ static void BuildUi() {
     Mk(L"STATIC", L"DICA: os avisos importantes são identificados pelo triângulo de alerta premium.", SS_OWNERDRAW, x, 340, 510, 34, 0);
 
     g_buildPage = 0;
-    Mk(L"STATIC", L"V.1.05", SS_RIGHT, x + 420, 620, 110, 18, 0);
+    Mk(L"STATIC", L"V.1.06", SS_RIGHT, x + 420, 620, 110, 18, 0);
     if (!g_panelControls.empty()) g_panelControls.pop_back(); // Versao fixa em todas as abas.
     ShowPage(0);
 }
