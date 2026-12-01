@@ -28,7 +28,7 @@
 #pragma comment(lib, "wininet.lib")
 #pragma comment(lib, "shell32.lib")
 
-static constexpr wchar_t GUIX_VERSION[] = L"1.0.8";
+static constexpr wchar_t GUIX_VERSION[] = L"1.05";
 static constexpr char GUIX_RELEASE_API[] = "https://api.github.com/repos/shaindowfelipe-ship-it/GuiX-Divulgador/releases/latest";
 
 enum { ID_INTERVAL, ID_BURST, ID_REST, ID_START, ID_STOP,
@@ -57,8 +57,8 @@ static std::thread g_th;
 static std::thread g_sessionTh;
 static std::atomic<bool> g_sessionRun{false};
 static std::atomic<bool> g_sessionPaused{false};
-static std::atomic<int> g_sessionSeconds{1800};
-static std::atomic<int> g_sessionIntervalMinutes{30};
+static std::atomic<int> g_sessionSeconds{300};
+static std::atomic<int> g_sessionIntervalMinutes{5};
 static std::atomic<bool> g_sessionChangeRequested{false};
 static std::atomic<bool> g_sessionTransition{false};
 static std::atomic<bool> g_messageInProgress{false};
@@ -753,9 +753,9 @@ static void BuildUi() {
     g_buildPage = 2;
     Mk(L"STATIC", L"TROCA AUTOMÁTICA DE SESSÃO", 0, x, 126, 480, 24, 0);
     Mk(L"STATIC", L"Defina quantos minutos deseja permanecer em cada sessão:", 0, x, 160, 440, 20, 0);
-    g_sessionMinutes = Mk(L"EDIT", L"30", ES_NUMBER | ES_CENTER | WS_TABSTOP, x, 188, 100, 34, ID_SESSION_MINUTES, WS_EX_CLIENTEDGE);
+    g_sessionMinutes = Mk(L"EDIT", L"5", ES_NUMBER | ES_CENTER | WS_TABSTOP, x, 188, 100, 34, ID_SESSION_MINUTES, WS_EX_CLIENTEDGE);
     Mk(L"STATIC", L"minutos (1 a 240)", 0, x + 112, 196, 180, 20, 0);
-    g_sessionStatus = Mk(L"STATIC", L"30:00 restantes | Aguardando início", 0, x, 238, 510, 34, ID_SESSION_STATUS);
+    g_sessionStatus = Mk(L"STATIC", L"05:00 restantes | Aguardando início", 0, x, 238, 510, 34, ID_SESSION_STATUS);
     Mk(L"BUTTON", L"INICIAR CONTAGEM", BS_OWNERDRAW, x, 294, 155, 46, ID_SESSION_START);
     Mk(L"BUTTON", L"PAUSAR", BS_OWNERDRAW, x + 170, 294, 145, 46, ID_SESSION_PAUSE);
     Mk(L"BUTTON", L"REINICIAR", BS_OWNERDRAW, x + 330, 294, 155, 46, ID_SESSION_RESET);
@@ -775,7 +775,7 @@ static void BuildUi() {
     Mk(L"STATIC", L"DICA: os avisos importantes são identificados pelo triângulo de alerta premium.", SS_OWNERDRAW, x, 340, 510, 34, 0);
 
     g_buildPage = 0;
-    Mk(L"STATIC", L"V.1.08", SS_RIGHT, x + 420, 620, 110, 18, 0);
+    Mk(L"STATIC", L"V.1.05", SS_RIGHT, x + 420, 620, 110, 18, 0);
     if (!g_panelControls.empty()) g_panelControls.pop_back(); // Versao fixa em todas as abas.
     ShowPage(0);
 }
@@ -877,8 +877,12 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             LoadThemeLogo();
             BuildUi();
             {
-                int savedMinutes = (int)GetPrivateProfileIntW(L"Sessao", L"Minutos", 30, ConfigPath().c_str());
-                if (savedMinutes < 1 || savedMinutes > 240) savedMinutes = 30;
+                const std::wstring configPath = ConfigPath();
+                int savedMinutes = (int)GetPrivateProfileIntW(L"Sessao", L"Minutos", 5, configPath.c_str());
+                const bool defaultFiveMigrated = GetPrivateProfileIntW(L"Sessao", L"Padrao5Migrado", 0, configPath.c_str()) != 0;
+                if (!defaultFiveMigrated && savedMinutes == 30) savedMinutes = 5;
+                if (savedMinutes < 1 || savedMinutes > 240) savedMinutes = 5;
+                WritePrivateProfileStringW(L"Sessao", L"Padrao5Migrado", L"1", configPath.c_str());
                 g_sessionIntervalMinutes = savedMinutes;
                 g_sessionSeconds = savedMinutes * 60;
                 SetWindowTextW(g_sessionMinutes, std::to_wstring(savedMinutes).c_str());
