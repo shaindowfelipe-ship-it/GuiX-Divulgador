@@ -20,6 +20,7 @@
 #include <objidl.h>
 #include <cstring>
 #include "resource.h"
+#include "discord_presence.h"
 
 #pragma comment(lib, "gdiplus.lib")
 
@@ -27,7 +28,7 @@
 #pragma comment(lib, "wininet.lib")
 #pragma comment(lib, "shell32.lib")
 
-static constexpr wchar_t GUIX_VERSION[] = L"1.0.7";
+static constexpr wchar_t GUIX_VERSION[] = L"1.0.8";
 static constexpr char GUIX_RELEASE_API[] = "https://api.github.com/repos/shaindowfelipe-ship-it/GuiX-Divulgador/releases/latest";
 
 enum { ID_INTERVAL, ID_BURST, ID_REST, ID_START, ID_STOP,
@@ -71,6 +72,7 @@ static ULONG_PTR g_gdiplusToken = 0;
 static Gdiplus::Image* g_logoImage = nullptr;
 static IStream* g_logoStream = nullptr;
 static std::wstring g_alertAudioPath;
+static GuiXDiscordPresence g_discordPresence;
 
 struct ThemePalette { COLORREF bg, surface, raised, input, text, muted, accent, accentBright, accentSoft, border; };
 static ThemePalette Theme() {
@@ -507,6 +509,7 @@ static void PlayPreSendAlert() {
 }
 
 static void WaitMinutes(int minutes, const wchar_t* label) {
+    g_discordPresence.SetState(2);
     const long long totalMs = (long long)minutes * 60LL * 1000LL;
     bool alertPlayed = false;
     for (long long elapsed = 0; elapsed < totalMs && g_run; elapsed += 250) {
@@ -570,6 +573,7 @@ static void Worker() {
         // Cada envio individual respeita o limite confirmado de 140 caracteres.
         const auto partes = Split(mensagem, 140);
         g_messageInProgress = true;
+        g_discordPresence.SetState(1);
         if (g_sessionTransition) { g_messageInProgress = false; continue; }
         bool complete = true;
         for (size_t parte = 0; parte < partes.size() && g_run; ++parte) {
@@ -662,14 +666,15 @@ static void Start() {
     g_intervalMinutes = (escolha >= 0 && escolha <= 9) ? (int)escolha + 1 : 1;
     g_restMinutes = IntOf(g_rest, 0);
     g_run = true;
+    g_discordPresence.SetState(2);
     if (g_th.joinable()) g_th.join();
     g_th = std::thread(Worker);
     Log(L"Bot de Divulgação Iniciado!");
 }
 
 static void Stop() {
-    if (!g_run) return;
     g_run = false;
+    g_discordPresence.SetState(0);
     if (g_th.joinable()) g_th.join();
     Status(L"Parado");
     Log(L"Parado.");
@@ -770,7 +775,7 @@ static void BuildUi() {
     Mk(L"STATIC", L"DICA: os avisos importantes são identificados pelo triângulo de alerta premium.", SS_OWNERDRAW, x, 340, 510, 34, 0);
 
     g_buildPage = 0;
-    Mk(L"STATIC", L"V.1.07", SS_RIGHT, x + 420, 620, 110, 18, 0);
+    Mk(L"STATIC", L"V.1.08", SS_RIGHT, x + 420, 620, 110, 18, 0);
     if (!g_panelControls.empty()) g_panelControls.pop_back(); // Versao fixa em todas as abas.
     ShowPage(0);
 }
@@ -862,6 +867,8 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             }
             LoadLibraryW(L"Msftedit.dll");
             LoadMessages(); // Carrega mensagens salvas antes de montar o editor.
+            g_discordPresence.Start();
+            Log(L"Conectando ao Discord Rich Presence (se o Discord Desktop estiver aberto)...");
             if (PrepareAlertAudio()) Log(L"Alerta sonoro inicial do GTA preparado em volume reduzido.");
             else Log(L"Aviso: não foi possível preparar o alerta sonoro do GTA.");
             g_visualTheme = (int)GetPrivateProfileIntW(L"Visual", L"Tema", 0, ConfigPath().c_str());
@@ -1346,6 +1353,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             return 0;
         case WM_DESTROY:
             KillTimer(h, 1);
+            g_discordPresence.Stop();
             if (g_keyboardHook) {
                 UnhookWindowsHookEx(g_keyboardHook);
                 g_keyboardHook = nullptr;
