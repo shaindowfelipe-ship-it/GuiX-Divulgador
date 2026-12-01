@@ -678,7 +678,7 @@ static void BuildUi() {
     g_messageCount = Mk(L"STATIC", L"0 / 200 caracteres",
                         0, x, 448, 510, 22, ID_MSG_COUNT);
     Mk(L"BUTTON", L"SALVAR ALTERAÇÕES", BS_OWNERDRAW, x, 482, 210, 42, ID_MSG_SAVE);
-    Mk(L"STATIC", L"DICA: slots vazios são ignorados; somente mensagens preenchidas são enviadas, em sequência.", SS_OWNERDRAW, x, 536, 510, 32, 0);
+    Mk(L"STATIC", L"ATENÇÃO: acima de 150 caracteres, revise os 50 finais. O GTA envia em partes de até 140; escreva a continuação com cuidado para não cortar palavras nem perder o sentido.", SS_OWNERDRAW, x, 530, 510, 64, 0);
 
     g_buildPage = 2;
     Mk(L"STATIC", L"TROCA AUTOMÁTICA DE SESSÃO", 0, x, 126, 480, 24, 0);
