@@ -9,7 +9,9 @@
 
 class GuiXDiscordPresence {
     static constexpr const char* APP_ID = "1577163832953151519";
-    static constexpr const char* ASSET_KEY = "guix-logo";
+    // Chaves exatamente iguais aos nomes cadastrados em Rich Presence > Art Assets.
+    static constexpr const char* LARGE_ASSET_KEY = "guix_banner";
+    static constexpr const char* SMALL_ASSET_KEY = "guix_logo";
     HANDLE pipe_ = INVALID_HANDLE_VALUE;
     std::thread worker_;
     std::atomic<bool> running_{false};
@@ -77,10 +79,11 @@ class GuiXDiscordPresence {
             "{\"cmd\":\"SET_ACTIVITY\",\"args\":{\"pid\":%lu,\"activity\":{"
             "\"type\":0,\"details\":\"%s\",\"state\":\"%s\","
             "\"timestamps\":{\"start\":%llu},"
-            "\"assets\":{\"large_image\":\"%s\",\"large_text\":\"GuiX Divulgador\"}}},"
+            "\"assets\":{\"large_image\":\"%s\",\"large_text\":\"GuiX Divulgador\","
+            "\"small_image\":\"%s\",\"small_text\":\"GuiX Divulgador\"}}},"
             "\"nonce\":\"guix-presence-%d\"}",
             GetCurrentProcessId(), details, status,
-            static_cast<unsigned long long>(startedAt_), ASSET_KEY, state);
+            static_cast<unsigned long long>(startedAt_), LARGE_ASSET_KEY, SMALL_ASSET_KEY, state);
         if (!SendFrame(1, json)) return false;
         // Consome a resposta RPC quando ela estiver disponível, sem bloquear o painel.
         for (int i = 0; i < 20; ++i) {
