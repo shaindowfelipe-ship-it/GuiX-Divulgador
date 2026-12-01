@@ -27,7 +27,7 @@
 #pragma comment(lib, "wininet.lib")
 #pragma comment(lib, "shell32.lib")
 
-static constexpr wchar_t GUIX_VERSION[] = L"1.0.4";
+static constexpr wchar_t GUIX_VERSION[] = L"1.0.5";
 static constexpr char GUIX_RELEASE_API[] = "https://api.github.com/repos/shaindowfelipe-ship-it/GuiX-Divulgador/releases/latest";
 
 enum { ID_INTERVAL, ID_BURST, ID_REST, ID_START, ID_STOP,
@@ -336,13 +336,28 @@ static int IntOf(HWND e, int def) {
 }
 
 static std::wstring ConfigPath() {
-    wchar_t path[MAX_PATH]{};
-    GetModuleFileNameW(nullptr, path, MAX_PATH);
-    std::wstring result(path);
-    const size_t slash = result.find_last_of(L"\\\\/");
-    if (slash != std::wstring::npos) result.resize(slash + 1);
-    result += L"GuiXDivulgador.ini";
-    return result;
+    wchar_t appData[MAX_PATH]{};
+    DWORD length = GetEnvironmentVariableW(L"APPDATA", appData, MAX_PATH);
+    if (!length || length >= MAX_PATH) return L"";
+    std::wstring directory = appData;
+    directory += L"\\GuiXDivulgador";
+    if (!CreateDirectoryW(directory.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS)
+        return L"";
+    const std::wstring target = directory + L"\\GuiXDivulgador.ini";
+    // Migra uma única vez o INI antigo que ficava ao lado do executável.
+    wchar_t exePath[MAX_PATH]{};
+    if (GetModuleFileNameW(nullptr, exePath, MAX_PATH)) {
+        std::wstring legacy(exePath);
+        const size_t slash = legacy.find_last_of(L"\\/");
+        if (slash != std::wstring::npos) legacy.resize(slash + 1);
+        legacy += L"GuiXDivulgador.ini";
+        if (_wcsicmp(legacy.c_str(), target.c_str()) != 0 &&
+            GetFileAttributesW(target.c_str()) == INVALID_FILE_ATTRIBUTES &&
+            GetFileAttributesW(legacy.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            CopyFileW(legacy.c_str(), target.c_str(), TRUE);
+        }
+    }
+    return target;
 }
 
 static void LoadMessages() {
@@ -397,22 +412,35 @@ static void SaveEditorMessage() {
     if (value.size() > 140) value.resize(140);
     SetWindowTextW(g_messageEdit, value.c_str());
     UpdateMessageCount();
+    wchar_t key[24]{};
+    _snwprintf_s(key, _countof(key), _TRUNCATE, L"Mensagem%d", g_selectedMessage + 1);
+    const std::wstring path = ConfigPath();
+    if (path.empty() || !WritePrivateProfileStringW(L"Mensagens", key, value.c_str(), path.c_str())) {
+        const DWORD error = GetLastError();
+        Log(L"Erro ao gravar personalização. Codigo Windows: %lu", error);
+        MessageBoxW(g_main, (L"Não foi possível salvar sua mensagem.\n\nArquivo: " + path +
+            L"\nCódigo do Windows: " + std::to_wstring(error)).c_str(),
+            L"GuiX Divulgador - Falha ao salvar", MB_ICONERROR | MB_TOPMOST);
+        return;
+    }
+    WritePrivateProfileStringW(nullptr, nullptr, nullptr, path.c_str());
+    wchar_t verify[512]{};
+    GetPrivateProfileStringW(L"Mensagens", key, L"\x01", verify, (DWORD)_countof(verify), path.c_str());
+    if (std::wstring(verify) != value) {
+        Log(L"A gravação foi solicitada, mas a conferência do arquivo falhou.");
+        MessageBoxW(g_main, L"O Windows não confirmou a gravação da mensagem. Tente novamente.",
+            L"GuiX Divulgador - Falha ao confirmar", MB_ICONERROR | MB_TOPMOST);
+        return;
+    }
     {
         std::lock_guard<std::mutex> lock(g_messageMutex);
         MENSAGENS[g_selectedMessage] = value;
     }
-    wchar_t key[24]{};
-    _snwprintf_s(key, _countof(key), _TRUNCATE, L"Mensagem%d", g_selectedMessage + 1);
-    const std::wstring path = ConfigPath();
-    if (WritePrivateProfileStringW(L"Mensagens", key, value.c_str(), path.c_str())) {
-        Log(L"Mensagem %d personalizada e salva (%d caracteres).",
-            g_selectedMessage + 1, length);
-        Status(L"Personalização salva com sucesso");
-    } else {
-        Log(L"Erro ao gravar o arquivo de personalização.");
-    }
+    Log(L"Mensagem %d personalizada e salva (%d caracteres).", g_selectedMessage + 1, length);
+    Status(L"Personalização salva com sucesso");
+    MessageBoxW(g_main, L"Mensagem salva com sucesso! Ela continuará disponível quando você abrir o GuiX novamente.",
+        L"GuiX Divulgador", MB_ICONINFORMATION | MB_TOPMOST);
 }
-
 static void ShowPage(int page) {
     for (HWND h : g_panelControls) ShowWindow(h, page == 0 ? SW_SHOW : SW_HIDE);
     for (HWND h : g_customControls) ShowWindow(h, page == 1 ? SW_SHOW : SW_HIDE);
@@ -677,7 +705,7 @@ static void BuildUi() {
     Mk(L"STATIC", L"DICA: os avisos importantes são identificados pelo triângulo de alerta premium.", SS_OWNERDRAW, x, 340, 510, 34, 0);
 
     g_buildPage = 0;
-    Mk(L"STATIC", L"V.1.04", SS_RIGHT, x + 420, 620, 110, 18, 0);
+    Mk(L"STATIC", L"V.1.05", SS_RIGHT, x + 420, 620, 110, 18, 0);
     if (!g_panelControls.empty()) g_panelControls.pop_back(); // Versao fixa em todas as abas.
     ShowPage(0);
 }
@@ -768,6 +796,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 FreeLibrary(dwm);
             }
             LoadLibraryW(L"Msftedit.dll");
+            LoadMessages(); // Carrega mensagens salvas antes de montar o editor.
             g_visualTheme = (int)GetPrivateProfileIntW(L"Visual", L"Tema", 0, ConfigPath().c_str());
             if (g_visualTheme < 0 || g_visualTheme > 1) g_visualTheme = 0;
             ApplyThemeBrushes();
