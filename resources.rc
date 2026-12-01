@@ -2,3 +2,4 @@
 IDR_LOGO_GOLD PNG "logo_dourado_render.png"
 IDR_LOGO_PURPLE PNG "logo_roxo_render.png"
 IDI_GUIX_APP ICON "GuiX.ico"
+IDR_GTA_ALERT RCDATA "gtasa_intro_source.aac"

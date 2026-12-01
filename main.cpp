@@ -27,7 +27,7 @@
 #pragma comment(lib, "wininet.lib")
 #pragma comment(lib, "shell32.lib")
 
-static constexpr wchar_t GUIX_VERSION[] = L"1.0.6";
+static constexpr wchar_t GUIX_VERSION[] = L"1.0.7";
 static constexpr char GUIX_RELEASE_API[] = "https://api.github.com/repos/shaindowfelipe-ship-it/GuiX-Divulgador/releases/latest";
 
 enum { ID_INTERVAL, ID_BURST, ID_REST, ID_START, ID_STOP,
@@ -70,6 +70,7 @@ static int g_visualTheme = 0;
 static ULONG_PTR g_gdiplusToken = 0;
 static Gdiplus::Image* g_logoImage = nullptr;
 static IStream* g_logoStream = nullptr;
+static std::wstring g_alertAudioPath;
 
 struct ThemePalette { COLORREF bg, surface, raised, input, text, muted, accent, accentBright, accentSoft, border; };
 static ThemePalette Theme() {
@@ -449,11 +450,74 @@ static void ShowPage(int page) {
     if (page == 1) LoadEditorMessage(g_selectedMessage);
 }
 
+static bool PrepareAlertAudio() {
+    HRSRC resource = FindResourceW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDR_GTA_ALERT), RT_RCDATA);
+    if (!resource) return false;
+    HGLOBAL loaded = LoadResource(GetModuleHandleW(nullptr), resource);
+    const DWORD size = SizeofResource(GetModuleHandleW(nullptr), resource);
+    const void* bytes = loaded ? LockResource(loaded) : nullptr;
+    if (!bytes || !size) return false;
+
+    wchar_t tempDir[MAX_PATH]{};
+    const DWORD tempLength = GetTempPathW(MAX_PATH, tempDir);
+    if (!tempLength || tempLength >= MAX_PATH) return false;
+    g_alertAudioPath = tempDir;
+    g_alertAudioPath += L"GuiXDivulgador_GTA_Intro_";
+    g_alertAudioPath += std::to_wstring(GetCurrentProcessId());
+    g_alertAudioPath += L".aac";
+
+    HANDLE file = CreateFileW(g_alertAudioPath.c_str(), GENERIC_WRITE, 0, nullptr,
+                              CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, nullptr);
+    if (file == INVALID_HANDLE_VALUE) { g_alertAudioPath.clear(); return false; }
+    DWORD written = 0;
+    const BOOL ok = WriteFile(file, bytes, size, &written, nullptr);
+    CloseHandle(file);
+    if (!ok || written != size) { DeleteFileW(g_alertAudioPath.c_str()); g_alertAudioPath.clear(); return false; }
+    return true;
+}
+
+// Reproduz somente o início do tema, em volume baixo, sem abrir uma janela do PowerShell.
+static void PlayPreSendAlert() {
+    if (g_alertAudioPath.empty()) return;
+    std::wstring safePath = g_alertAudioPath;
+    size_t quote = 0;
+    while ((quote = safePath.find(L"'", quote)) != std::wstring::npos) {
+        safePath.replace(quote, 1, L"''");
+        quote += 2;
+    }
+    std::wstring command =
+        L"powershell.exe -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -Command "
+        L"\"Add-Type -AssemblyName PresentationCore; $p=New-Object System.Windows.Media.MediaPlayer; "
+        L"$p.Volume=0.15; $p.Open([Uri]'" + safePath +
+        L"'); for($i=0;$i -lt 40 -and -not $p.NaturalDuration.HasTimeSpan;$i++){Start-Sleep -Milliseconds 50}; "
+        L"$p.Play(); Start-Sleep -Milliseconds 2000; $p.Stop(); $p.Close()\"";
+
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    startup.dwFlags = STARTF_USESHOWWINDOW;
+    startup.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION process{};
+    if (CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE,
+                       CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process)) {
+        CloseHandle(process.hThread);
+        CloseHandle(process.hProcess);
+    } else {
+        Log(L"Não foi possível iniciar o alerta sonoro. Código: %lu", GetLastError());
+    }
+}
+
 static void WaitMinutes(int minutes, const wchar_t* label) {
     const long long totalMs = (long long)minutes * 60LL * 1000LL;
+    bool alertPlayed = false;
     for (long long elapsed = 0; elapsed < totalMs && g_run; elapsed += 250) {
         while (g_run && g_sessionTransition) { Status(L"Divulgação pausada durante a troca de sessão"); Sleep(250); }
         if (elapsed == 0) Status(std::wstring(label) + L" " + std::to_wstring(minutes) + L" min...");
+        const long long remaining = totalMs - elapsed;
+        if (!alertPlayed && !g_sessionTransition && remaining <= 5000 && remaining > 4750) {
+            PlayPreSendAlert();
+            alertPlayed = true;
+            Status(L"Próxima mensagem em instantes...");
+        }
         Sleep(250);
     }
 }
@@ -463,7 +527,8 @@ static void Worker() {
     for (int remaining = 10; remaining > 0 && g_run; --remaining) {
         Status(L"Volte ao GTA e pressione ESC");
         PostMessageW(g_main, WM_APP_COUNTDOWN, (WPARAM)remaining, 0);
-        Beep(880, 120);
+        if (remaining == 5) PlayPreSendAlert();
+        else Beep(880, 120);
         Sleep(880);
     }
     PostMessageW(g_main, WM_APP_COUNTDOWN, 0, 0);
@@ -705,7 +770,7 @@ static void BuildUi() {
     Mk(L"STATIC", L"DICA: os avisos importantes são identificados pelo triângulo de alerta premium.", SS_OWNERDRAW, x, 340, 510, 34, 0);
 
     g_buildPage = 0;
-    Mk(L"STATIC", L"V.1.06", SS_RIGHT, x + 420, 620, 110, 18, 0);
+    Mk(L"STATIC", L"V.1.07", SS_RIGHT, x + 420, 620, 110, 18, 0);
     if (!g_panelControls.empty()) g_panelControls.pop_back(); // Versao fixa em todas as abas.
     ShowPage(0);
 }
@@ -797,6 +862,8 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             }
             LoadLibraryW(L"Msftedit.dll");
             LoadMessages(); // Carrega mensagens salvas antes de montar o editor.
+            if (PrepareAlertAudio()) Log(L"Alerta sonoro inicial do GTA preparado em volume reduzido.");
+            else Log(L"Aviso: não foi possível preparar o alerta sonoro do GTA.");
             g_visualTheme = (int)GetPrivateProfileIntW(L"Visual", L"Tema", 0, ConfigPath().c_str());
             if (g_visualTheme < 0 || g_visualTheme > 1) g_visualTheme = 0;
             ApplyThemeBrushes();
